@@ -1,15 +1,18 @@
-//! Deterministic swept/substepped Brick Breaker (Ballz) physics engine.
+//! Deterministic `480 Hz` Endless Brick Breaker (Ballz) physics engine.
 //!
-//! Uses `f64` coordinates and 8 substeps per 60Hz frame (`dt = 1/480s`) so
-//! `0.01°` AI-discovered launch angles replay bit-for-bit identically between
-//! headless AI evaluation and 60fps video rendering.
+//! Implements the authentic endless loop:
+//! - After every normal turn, bricks and `+1` orbs descend 1 row and 1 new row spawns at the top.
+//! - On an **All Clear** (0 bricks remaining), **4 fresh rows** drop from the top and the player's
+//!   ball count receives a temporary **`×4` multiplier** for the next shot!
+//! - If any brick reaches the red danger line (`row >= DANGER_ROW`), the run ends (`game_over`).
 
 pub const ARENA_W: f64 = 900.0;
 pub const ARENA_H: f64 = 1220.0;
 pub const COLS: usize = 9;
+pub const DANGER_ROW: usize = 9;
 pub const CELL_W: f64 = ARENA_W / COLS as f64; // 100.0
 pub const CELL_H: f64 = 84.0;
-pub const TOP_POCKET_H: f64 = 112.0; // Headroom above row 0
+pub const TOP_POCKET_H: f64 = 108.0; // Ceiling headroom above row 0
 pub const BRICK_PAD_X: f64 = 5.5;
 pub const BRICK_PAD_Y: f64 = 5.5;
 pub const BRICK_CORNER_R: f64 = 10.0;
@@ -21,42 +24,48 @@ pub const FRAME_DT: f64 = 1.0 / 60.0;
 pub const TRAIL_LEN: usize = 5;
 
 #[derive(Clone, Debug)]
-pub struct BonusOrb {
-    pub x: f64,
-    pub y: f64,
-    pub collected: bool,
-}
-
-#[derive(Clone, Debug)]
 pub struct Brick {
+    pub col: usize,
     pub row: usize,
     pub x0: f64,
     pub y0: f64,
     pub x1: f64,
     pub y1: f64,
+    /// Previous `y0` before the latest turn drop, used for smooth slide-down animation.
+    pub prev_y0: f64,
     pub hp: u32,
-    pub max_hp: u32,
-    pub hit_flash: f32, // 0.0..1.0 visual impact glow & micro-scale pop
-    pub is_keystone: bool,
+    pub hit_flash: f32,
 }
 
 impl Brick {
-    pub fn new(col: usize, row: usize, hp: u32, is_keystone: bool) -> Self {
+    pub fn new(col: usize, row: usize, hp: u32) -> Self {
+        Self::new_with_drop(col, row, hp, 0)
+    }
+
+    pub fn new_with_drop(col: usize, row: usize, hp: u32, dropped_rows: usize) -> Self {
         let x0 = col as f64 * CELL_W + BRICK_PAD_X;
         let y0 = TOP_POCKET_H + row as f64 * CELL_H + BRICK_PAD_Y;
         let x1 = (col + 1) as f64 * CELL_W - BRICK_PAD_X;
         let y1 = TOP_POCKET_H + (row + 1) as f64 * CELL_H - BRICK_PAD_Y;
         Self {
+            col,
             row,
             x0,
             y0,
             x1,
             y1,
+            prev_y0: y0 - dropped_rows as f64 * CELL_H,
             hp,
-            max_hp: hp,
             hit_flash: 0.0,
-            is_keystone,
         }
+    }
+
+    pub fn shift_down(&mut self, rows: usize) {
+        self.prev_y0 = self.y0;
+        self.row += rows;
+        let dy = rows as f64 * CELL_H;
+        self.y0 += dy;
+        self.y1 += dy;
     }
 
     #[inline]
@@ -67,6 +76,35 @@ impl Brick {
     #[inline]
     pub fn is_alive(&self) -> bool {
         self.hp > 0
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BonusOrb {
+    pub row: usize,
+    pub x: f64,
+    pub y: f64,
+    pub prev_y: f64,
+    pub collected: bool,
+}
+
+impl BonusOrb {
+    pub fn new_with_drop(col: usize, row: usize, dropped_rows: usize) -> Self {
+        let x = (col as f64 + 0.5) * CELL_W;
+        let y = TOP_POCKET_H + (row as f64 + 0.5) * CELL_H;
+        Self {
+            row,
+            x,
+            y,
+            prev_y: y - dropped_rows as f64 * CELL_H,
+            collected: false,
+        }
+    }
+
+    pub fn shift_down(&mut self, rows: usize) {
+        self.prev_y = self.y;
+        self.row += rows;
+        self.y += rows as f64 * CELL_H;
     }
 }
 
@@ -128,11 +166,11 @@ pub enum SimEvent {
         x: f64,
         y: f64,
         remaining_hp: u32,
-        max_hp: u32,
         destroyed: bool,
         in_ceiling: bool,
     },
     AllCleared,
+    TurnEnded,
 }
 
 #[derive(Clone, Debug)]
@@ -149,75 +187,127 @@ pub struct VolleyStats {
 
 #[derive(Clone, Debug)]
 pub struct GameWorld {
+    pub turn: u32,
+    pub rng_state: u64,
     pub bricks: Vec<Brick>,
     pub orbs: Vec<BonusOrb>,
     pub balls: Vec<Ball>,
     pub launch_x: f64,
     pub next_launch_x: Option<f64>,
-    pub ball_count: usize,
+    /// Permanent base ball count (grows as `+1` orbs are collected).
+    pub base_ball_count: usize,
+    /// Temporary shot multiplier (`1` normally, `4` for one shot right after an All Clear!).
+    pub shot_multiplier: usize,
     pub bonus_balls_collected: usize,
     pub balls_to_spawn: usize,
     pub spawn_angle_deg: f64,
     pub spawn_timer: f64,
     pub fire_interval: f64,
     pub shot_elapsed: f64,
-    pub total_hits: u64,
     pub score: u64,
-    pub shot_hits: u64,
-    pub shot_bricks_destroyed: u32,
+    pub total_hits: u64,
     pub ceiling_entries: u32,
     pub ceiling_hits: u32,
-    pub initial_total_hp: u64,
     pub shot_active: bool,
     pub recalling: bool,
-    pub victory: bool,
+    pub cleared_this_turn: bool,
+    pub game_over: bool,
+    /// `0.0..1.0` smooth downward slide animation timer after bricks drop from top.
+    pub drop_anim: f32,
+    /// Banner timer for brief native `ALL CLEAR! ×4 BALLS` toast.
+    pub all_clear_toast: f32,
 }
 
 impl GameWorld {
-    pub fn from_bricks(bricks: Vec<Brick>, launch_x: f64, ball_count: usize) -> Self {
-        Self::from_bricks_and_orbs(bricks, Vec::new(), launch_x, ball_count)
-    }
-
-    pub fn from_bricks_and_orbs(
-        bricks: Vec<Brick>,
-        orbs: Vec<BonusOrb>,
-        launch_x: f64,
-        ball_count: usize,
-    ) -> Self {
-        let initial_total_hp: u64 = bricks.iter().map(|b| b.hp as u64).sum();
-        Self {
-            bricks,
-            orbs,
-            balls: Vec::with_capacity(ball_count),
-            launch_x: launch_x.clamp(48.0, ARENA_W - 48.0),
+    /// Starts a fresh endless Brick Breaker run from Turn 1 (`1` ball, 1st row spawned!).
+    pub fn new_endless(seed: u64) -> Self {
+        let mut w = Self {
+            turn: 1,
+            rng_state: seed.max(1),
+            bricks: Vec::new(),
+            orbs: Vec::new(),
+            balls: Vec::with_capacity(64),
+            launch_x: ARENA_W * 0.5,
             next_launch_x: None,
-            ball_count,
+            base_ball_count: 1,
+            shot_multiplier: 1,
             bonus_balls_collected: 0,
             balls_to_spawn: 0,
             spawn_angle_deg: 60.0,
             spawn_timer: 0.0,
-            fire_interval: Self::fire_interval_for(ball_count),
+            fire_interval: 0.032,
             shot_elapsed: 0.0,
-            total_hits: 0,
             score: 0,
-            shot_hits: 0,
-            shot_bricks_destroyed: 0,
+            total_hits: 0,
             ceiling_entries: 0,
             ceiling_hits: 0,
-            initial_total_hp,
             shot_active: false,
             recalling: false,
-            victory: false,
+            cleared_this_turn: false,
+            game_over: false,
+            drop_anim: 1.0,
+            all_clear_toast: 0.0,
+        };
+        w.spawn_rows_from_top(1, false);
+        w.drop_anim = 0.0;
+        w
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_custom(
+        turn: u32,
+        seed: u64,
+        bricks: Vec<Brick>,
+        orbs: Vec<BonusOrb>,
+        launch_x: f64,
+        base_ball_count: usize,
+        shot_multiplier: usize,
+        score: u64,
+    ) -> Self {
+        let cap = (base_ball_count * shot_multiplier).max(16);
+        Self {
+            turn,
+            rng_state: seed.max(1),
+            bricks,
+            orbs,
+            balls: Vec::with_capacity(cap),
+            launch_x: launch_x.clamp(48.0, ARENA_W - 48.0),
+            next_launch_x: None,
+            base_ball_count,
+            shot_multiplier: shot_multiplier.max(1),
+            bonus_balls_collected: 0,
+            balls_to_spawn: 0,
+            spawn_angle_deg: 60.0,
+            spawn_timer: 0.0,
+            fire_interval: Self::fire_interval_for(base_ball_count * shot_multiplier.max(1)),
+            shot_elapsed: 0.0,
+            score,
+            total_hits: 0,
+            ceiling_entries: 0,
+            ceiling_hits: 0,
+            shot_active: false,
+            recalling: false,
+            cleared_this_turn: false,
+            game_over: false,
+            drop_anim: 1.0,
+            all_clear_toast: 0.0,
         }
     }
 
+    #[inline]
+    pub fn active_ball_count(&self) -> usize {
+        self.base_ball_count * self.shot_multiplier.max(1)
+    }
+
     pub fn fire_interval_for(ball_count: usize) -> f64 {
-        if ball_count >= 200 {
+        if ball_count >= 220 {
             0.015
         } else if ball_count >= 120 {
-            0.022
+            0.020
+        } else if ball_count >= 50 {
+            0.026
         } else {
-            0.028
+            0.036
         }
     }
 
@@ -229,38 +319,153 @@ impl GameWorld {
         self.bricks.iter().map(|b| b.hp as u64).sum()
     }
 
-    pub fn clear_pct(&self) -> f64 {
-        if self.initial_total_hp == 0 {
-            return 100.0;
-        }
-        let rem = self.remaining_hp();
-        ((self.initial_total_hp.saturating_sub(rem)) as f64 / self.initial_total_hp as f64) * 100.0
-    }
-
     pub fn start_shot(&mut self, angle_deg: f64) {
+        let count = self.active_ball_count();
         self.balls.clear();
         self.next_launch_x = None;
-        self.balls_to_spawn = self.ball_count;
+        self.balls_to_spawn = count;
         self.spawn_angle_deg = angle_deg.clamp(8.0, 172.0);
-        self.fire_interval = Self::fire_interval_for(self.ball_count);
+        self.fire_interval = Self::fire_interval_for(count);
         self.spawn_timer = 0.0;
         self.shot_elapsed = 0.0;
-        self.shot_hits = 0;
-        self.shot_bricks_destroyed = 0;
         self.ceiling_entries = 0;
         self.ceiling_hits = 0;
         self.shot_active = true;
         self.recalling = false;
+        self.cleared_this_turn = false;
+        self.drop_anim = 1.0;
     }
 
-    /// Advances the simulation by one 60Hz frame (`FRAME_DT`), optionally
-    /// collecting events and updating visual trails/flashes.
+    /// Triggers manual ball recall (just like tapping the `⌄` button in real Ballz).
+    pub fn trigger_recall(&mut self) {
+        if self.shot_active {
+            self.balls_to_spawn = 0;
+            self.recalling = true;
+        }
+    }
+
+    /// Advances the turn after all balls have returned:
+    /// - Normal turn: drops existing bricks by `1` row and spawns `1` new row at the top (`×1`).
+    /// - **All Clear:** drops **`4` fresh rows** from the top AND activates **`×4` balls** for the next shot!
+    pub fn advance_turn(&mut self) {
+        self.bricks.retain(|b| b.is_alive());
+        self.orbs.retain(|o| !o.collected);
+
+        let all_clear = self.bricks.is_empty();
+        self.turn += 1;
+
+        if all_clear {
+            self.shot_multiplier = 4;
+            self.all_clear_toast = 1.85;
+            self.spawn_rows_from_top(4, true);
+        } else {
+            self.shot_multiplier = 1;
+            for b in &mut self.bricks {
+                b.shift_down(1);
+            }
+            for o in &mut self.orbs {
+                o.shift_down(1);
+            }
+            self.orbs.retain(|o| o.row < DANGER_ROW);
+            self.spawn_rows_from_top(1, false);
+        }
+
+        self.drop_anim = 0.0;
+        if self
+            .bricks
+            .iter()
+            .any(|b| b.is_alive() && b.row >= DANGER_ROW)
+        {
+            self.game_over = true;
+        }
+    }
+
+    /// Spawns `num_rows` (`1..=4`) at rows `0..num_rows` with realistic Ballz patterns & `+1` orbs.
+    pub fn spawn_rows_from_top(&mut self, num_rows: usize, all_clear_wave: bool) {
+        let mut rng = fastrand::Rng::with_seed(
+            self.rng_state ^ (self.turn as u64).wrapping_mul(0x9E3779B97F4A7C15),
+        );
+        self.rng_state = rng.u64(..).max(1);
+
+        // On an All-Clear 4-row drop, leave one natural side edge column open (like real Ballz
+        // procedural waves where side gaps create epic bank-shot ceiling traps!).
+        let side_gap_col = if all_clear_wave {
+            Some(if self.launch_x < ARENA_W * 0.5 {
+                COLS - 1
+            } else {
+                0
+            })
+        } else {
+            None
+        };
+
+        let base_hp = self.turn.max(1);
+        for r in 0..num_rows {
+            // Pick one empty column for a green `+1` orb on most rows.
+            let mut empty_cols = Vec::with_capacity(COLS);
+            let mut placed = 0usize;
+            for c in 0..COLS {
+                if side_gap_col == Some(c) {
+                    empty_cols.push(c);
+                    continue;
+                }
+                let fill_prob = if all_clear_wave { 0.86 } else { 0.58 };
+                if rng.f32() < fill_prob {
+                    let hp = if all_clear_wave {
+                        // Balanced rich HP wave matching `4x` balls!
+                        let dist = (c as i32 - 4).abs() + (r as i32 - 1).abs();
+                        let scale = (base_hp as f32 * 1.45).max(12.0);
+                        let raw = scale * (1.55 - dist as f32 * 0.14);
+                        (raw.round() as u32).max((base_hp / 2).max(1))
+                    } else {
+                        let extra = if rng.f32() < 0.25 { base_hp } else { 0 };
+                        (base_hp + extra).max(1)
+                    };
+                    self.bricks.push(Brick::new_with_drop(c, r, hp, num_rows));
+                    placed += 1;
+                } else {
+                    empty_cols.push(c);
+                }
+            }
+            // Guarantee at least 2 bricks per spawned row.
+            while placed < 2 {
+                let c = rng.usize(0..COLS);
+                if side_gap_col == Some(c) || self.bricks.iter().any(|b| b.row == r && b.col == c) {
+                    continue;
+                }
+                self.bricks
+                    .push(Brick::new_with_drop(c, r, base_hp.max(1), num_rows));
+                empty_cols.retain(|&x| x != c);
+                placed += 1;
+            }
+            // Place a green `+1` orb in one open slot (preferring non-edge slots if available).
+            if !empty_cols.is_empty() && (!all_clear_wave || r == 1 || r == 2) {
+                let pick = empty_cols[rng.usize(0..empty_cols.len())];
+                self.orbs.push(BonusOrb::new_with_drop(pick, r, num_rows));
+            }
+        }
+    }
+
+    pub fn update_idle_animations(&mut self, dt: f32) {
+        if self.drop_anim < 1.0 {
+            self.drop_anim = (self.drop_anim + dt / 0.32).min(1.0);
+        }
+        if self.all_clear_toast > 0.0 {
+            self.all_clear_toast = (self.all_clear_toast - dt).max(0.0);
+        }
+        for b in &mut self.bricks {
+            b.hit_flash = (b.hit_flash - 0.12).max(0.0);
+        }
+    }
+
+    /// Advances simulation by one 60Hz frame (`FRAME_DT`).
     pub fn step_frame(&mut self, record_visuals: bool, events: &mut Vec<SimEvent>) {
+        if self.all_clear_toast > 0.0 {
+            self.all_clear_toast = (self.all_clear_toast - FRAME_DT as f32).max(0.0);
+        }
         if !self.shot_active {
             if record_visuals {
-                for b in &mut self.bricks {
-                    b.hit_flash = (b.hit_flash - 0.10).max(0.0);
-                }
+                self.update_idle_animations(FRAME_DT as f32);
             }
             return;
         }
@@ -291,7 +496,7 @@ impl GameWorld {
     fn step_sub(&mut self, dt: f64, record_events: bool, events: &mut Vec<SimEvent>) {
         self.shot_elapsed += dt;
 
-        // Spawn queued balls in a tight, rhythmic stream.
+        // Spawn queued balls along launch angle.
         if self.balls_to_spawn > 0 {
             self.spawn_timer -= dt;
             if self.spawn_timer <= 0.0 {
@@ -308,7 +513,7 @@ impl GameWorld {
         let mut any_flying = self.balls_to_spawn > 0;
         let target_x = self.next_launch_x.unwrap_or(self.launch_x);
 
-        // Smooth magnetic return when all bricks are cleared (authentic Ballz zip-back!).
+        // Smooth magnetic return once all bricks are cleared or recall is triggered!
         if self.recalling {
             for ball in &mut self.balls {
                 if !ball.active {
@@ -317,7 +522,7 @@ impl GameWorld {
                 let dx = target_x - ball.x;
                 let dy = FLOOR_Y - ball.y;
                 let dist = dx.hypot(dy);
-                let step = 2_800.0 * dt;
+                let step = 2_850.0 * dt;
                 if dist <= step {
                     ball.x = target_x;
                     ball.y = FLOOR_Y;
@@ -329,19 +534,11 @@ impl GameWorld {
                 }
             }
             if !any_flying {
-                self.shot_active = false;
-                self.recalling = false;
-                self.launch_x = target_x;
-                if self.bonus_balls_collected > 0 {
-                    self.ball_count += self.bonus_balls_collected;
-                    self.bonus_balls_collected = 0;
-                }
-                self.balls.clear();
+                self.finish_shot(target_x, record_events, events);
             }
             return;
         }
 
-        // Fast-recall guard if a shot runs extraordinarily long.
         let force_recall = self.shot_elapsed > 19.5;
 
         for ball in &mut self.balls {
@@ -351,7 +548,7 @@ impl GameWorld {
 
             if ball.returning {
                 let dx = target_x - ball.x;
-                let step = 1400.0 * dt;
+                let step = 1500.0 * dt;
                 if dx.abs() <= step {
                     ball.x = target_x;
                     ball.active = false;
@@ -373,13 +570,12 @@ impl GameWorld {
             ball.x += ball.vx * dt;
             ball.y += ball.vy * dt;
 
-            // Track whether ball reached the open ceiling pocket.
             if !ball.entered_ceiling && ball.y < TOP_POCKET_H {
                 ball.entered_ceiling = true;
                 self.ceiling_entries += 1;
             }
 
-            // Left / right arena wall bounce.
+            // Side wall reflections.
             if ball.x < BALL_RADIUS {
                 ball.x = BALL_RADIUS;
                 if ball.vx < 0.0 {
@@ -394,7 +590,7 @@ impl GameWorld {
                 }
             }
 
-            // Top ceiling bounce.
+            // Top ceiling reflection.
             if ball.y < BALL_RADIUS {
                 ball.y = BALL_RADIUS;
                 if ball.vy < 0.0 {
@@ -407,7 +603,7 @@ impl GameWorld {
                 }
             }
 
-            // Prevent near-horizontal infinite wall bounce loops.
+            // Anti-horizontal infinite bounce guard.
             if ball.wall_only_bounces >= 5 && ball.vy.abs() < BALL_SPEED * 0.14 {
                 ball.vy += BALL_SPEED * 0.22;
                 let norm = (ball.vx * ball.vx + ball.vy * ball.vy).sqrt();
@@ -416,7 +612,7 @@ impl GameWorld {
                 ball.wall_only_bounces = 0;
             }
 
-            // Bottom floor catch.
+            // Bottom floor landing & smooth slide to landing spot.
             if ball.y >= FLOOR_Y && ball.vy > 0.0 {
                 ball.y = FLOOR_Y;
                 ball.vx = 0.0;
@@ -429,7 +625,7 @@ impl GameWorld {
                 continue;
             }
 
-            // Collect green `+1` extra-ball pickup orbs on contact (non-blocking pass-through!).
+            // Collect `+1` extra-ball pickup orbs (pass-through).
             for orb in &mut self.orbs {
                 if orb.collected {
                     continue;
@@ -444,7 +640,7 @@ impl GameWorld {
                 }
             }
 
-            // Brick collision resolution via shared deterministic helper (bit-exact with preview ray!).
+            // Shared exact circle-vs-rounded-brick collision.
             if let Some((idx, cx, cy)) = resolve_ball_brick_bounce(ball, &self.bricks) {
                 let brick = &mut self.bricks[idx];
                 ball.wall_only_bounces = 0;
@@ -453,14 +649,12 @@ impl GameWorld {
                 brick.hit_flash = 1.0;
                 self.total_hits += 1;
                 self.score += 10;
-                self.shot_hits += 1;
                 let in_ceiling = ball.entered_ceiling || ball.y < TOP_POCKET_H + CELL_H;
                 if in_ceiling {
                     self.ceiling_hits += 1;
                 }
                 let destroyed = brick.hp == 0;
                 if destroyed {
-                    self.shot_bricks_destroyed += 1;
                     self.score += 50;
                 }
                 if record_events {
@@ -468,7 +662,6 @@ impl GameWorld {
                         x: cx,
                         y: cy,
                         remaining_hp: brick.hp,
-                        max_hp: brick.max_hp,
                         destroyed,
                         in_ceiling,
                     });
@@ -476,40 +669,42 @@ impl GameWorld {
             }
         }
 
-        // Trigger victory when the very last brick shatters — in live/visual mode, smoothly
-        // zip all remaining flying balls back down to the floor instead of freezing mid-air!
-        if !self.victory && self.bricks.iter().all(|b| b.hp == 0) {
-            self.victory = true;
+        // All bricks cleared! Smoothly recall all flying balls back to the floor in visual mode.
+        if !self.cleared_this_turn && self.bricks.iter().all(|b| b.hp == 0) {
+            self.cleared_this_turn = true;
             self.balls_to_spawn = 0;
             if record_events {
                 events.push(SimEvent::AllCleared);
                 self.recalling = true;
             } else {
-                self.shot_active = false;
-                if let Some(nx) = self.next_launch_x {
-                    self.launch_x = nx;
-                }
+                self.finish_shot(target_x, false, events);
             }
             return;
         }
 
         if !any_flying {
-            self.shot_active = false;
-            if let Some(nx) = self.next_launch_x {
-                self.launch_x = nx;
-            }
-            if self.bonus_balls_collected > 0 {
-                self.ball_count += self.bonus_balls_collected;
-                self.bonus_balls_collected = 0;
-            }
-            self.balls.clear();
+            self.finish_shot(target_x, record_events, events);
         }
     }
 
-    /// Runs a complete volley headlessly and returns rich telemetry for AI scoring.
+    fn finish_shot(&mut self, target_x: f64, record_events: bool, events: &mut Vec<SimEvent>) {
+        self.shot_active = false;
+        self.recalling = false;
+        self.launch_x = target_x;
+        if self.bonus_balls_collected > 0 {
+            self.base_ball_count += self.bonus_balls_collected;
+            self.bonus_balls_collected = 0;
+        }
+        self.balls.clear();
+        if record_events {
+            events.push(SimEvent::TurnEnded);
+        }
+    }
+
     pub fn simulate_volley_headless(&self, angle_deg: f64, proxy_balls: usize) -> VolleyStats {
         let mut sim = self.clone();
-        sim.ball_count = proxy_balls.max(1);
+        sim.base_ball_count = proxy_balls.max(1);
+        sim.shot_multiplier = 1;
         let initial_hp = sim.remaining_hp();
         let initial_alive = sim.remaining_bricks() as u32;
         let max_row = sim
@@ -544,13 +739,12 @@ impl GameWorld {
             .filter(|b| b.is_alive() && b.row + 1 >= max_row)
             .map(|b| b.hp as u64)
             .sum();
-        let ceiling_entries = sim.ceiling_entries;
 
         VolleyStats {
             total_damage: initial_hp.saturating_sub(rem_hp),
             bricks_destroyed: initial_alive.saturating_sub(rem_alive),
             remaining_bricks: rem_alive,
-            ceiling_entries,
+            ceiling_entries: sim.ceiling_entries,
             ceiling_hits: sim.ceiling_hits,
             lowest_row_damage: low_hp_before.saturating_sub(low_hp_after),
             cleared_all: rem_alive == 0,
@@ -559,8 +753,8 @@ impl GameWorld {
     }
 }
 
-/// Exact circle-vs-rounded-rectangle brick bounce shared by live `GameWorld::step_sub`
-/// and `ai::trace_preview_ray` so the aiming laser matches fired balls bit-for-bit!
+/// Exact circle-vs-rounded-rectangle brick bounce shared bit-for-bit by live `GameWorld`
+/// and `ai::trace_preview_ray`.
 pub fn resolve_ball_brick_bounce(ball: &mut Ball, bricks: &[Brick]) -> Option<(usize, f64, f64)> {
     let mut hit_idx: Option<(usize, f64, f64, f64, f64, f64)> = None;
     let eff_r = BALL_RADIUS + BRICK_CORNER_R;
@@ -627,140 +821,52 @@ pub fn resolve_ball_brick_bounce(ball: &mut Ball, bricks: &[Brick]) -> Option<(u
     Some((idx, cx, cy))
 }
 
-/// Curated & procedural fortress levels designed for dramatic ceiling-trap shots.
+/// Real endless mid-run snapshot builders & procedural benchmarks.
 pub struct LevelFactory;
 
 impl LevelFactory {
-    /// Showcase Viral Short #1: **"The Neon Vault"**
-    ///
-    /// A packed, vibrant 9-column neon fortress sealed across the top with a
-    /// narrow right-side chimney locked by a glowing keystone brick, plus
-    /// urgent bottom danger bricks.
-    /// - Shot 1 (95 balls): Carves open the secret side chimney + saves the bottom danger row.
-    /// - Shot 2 (220 balls): AI scans 2,000+ angles down to `0.01°`, threads the needle into
-    ///   the open ceiling pocket, and triggers a full 100% board-clearing kalimba avalanche!
-    pub fn neon_vault() -> GameWorld {
+    /// Realistic mid-run endless board (`Turn 55`, `75` base balls):
+    /// Clearing this remaining cluster triggers the authentic **All Clear → 4 fresh rows drop + `×4` (`300` balls) bonus**
+    /// right into a huge 300-ball ceiling wipe!
+    pub fn endless_all_clear_showcase() -> GameWorld {
         let mut bricks = Vec::new();
-        let mut add = |col: usize, row: usize, hp: u32, keystone: bool| {
-            bricks.push(Brick::new(col, row, hp, keystone));
-        };
-
-        // Row 0 (ceiling roof): cols 0..=7 solid fortress roof, col 8 is open chimney entrance!
-        let roof_hps = [135, 165, 185, 210, 220, 200, 175, 145];
-        for (c, &hp) in roof_hps.iter().enumerate() {
-            add(c, 0, hp, false);
+        // Compact late-wave cluster (rows 1..=5, cols 1..=7) with 1 open right side lane!
+        let layout: &[(usize, usize, u32)] = &[
+            (2, 1, 22),
+            (3, 1, 34),
+            (4, 1, 38),
+            (5, 1, 28),
+            (6, 1, 20),
+            (1, 2, 18),
+            (2, 2, 30),
+            (4, 2, 42),
+            (5, 2, 32),
+            (6, 2, 24),
+            (2, 3, 24),
+            (3, 3, 30),
+            (5, 3, 26),
+            (3, 4, 20),
+            (4, 4, 22),
+        ];
+        for &(c, r, hp) in layout {
+            bricks.push(Brick::new(c, r, hp));
         }
-
-        // Row 1: dense upper vault; col 8 has a narrow lower-HP lock brick (keystone) sealing the chimney.
-        let r1 = [140, 180, 215, 240, 250, 230, 195, 160];
-        for (c, &hp) in r1.iter().enumerate() {
-            add(c, 1, hp, false);
-        }
-        add(8, 1, 32, true); // Keystone lock inside the right chimney!
-
-        // Row 2: inner core with dramatic jewel symmetry (col 8 open chimney corridor).
-        let r2 = [130, 170, 220, 260, 275, 250, 210, 165];
-        for (c, &hp) in r2.iter().enumerate() {
-            add(c, 2, hp, false);
-        }
-
-        // Row 3: high-value diamond core + chimney lip at col 7.
-        let r3 = [120, 165, 210, 265, 280, 255, 205, 155];
-        for (c, &hp) in r3.iter().enumerate() {
-            add(c, 3, hp, false);
-        }
-
-        // Row 4: mid-fortress wall with a subtle central arch.
-        for c in [0, 1, 2, 3, 5, 6, 7] {
-            let hp = 115 + (3usize.abs_diff(c) as u32) * 18 + if c == 3 || c == 5 { 65 } else { 0 };
-            add(c, 4, hp, false);
-        }
-
-        // Row 5: flanking bastions framing the chimney path.
-        for c in [0, 1, 2, 6, 7] {
-            let hp = 110 + if c == 2 || c == 6 { 55 } else { 20 };
-            add(c, 5, hp, false);
-        }
-
-        // Row 6: lower pillars.
-        for c in [1, 2, 4, 6] {
-            add(c, 6, 95 + (c as u32) * 12, false);
-        }
-
-        // Row 7: bottom DANGER blocks (visual tension right above the floor!).
-        add(2, 7, 68, false);
-        add(4, 7, 74, false);
-        add(6, 7, 64, false);
-
-        GameWorld::from_bricks(bricks, 320.0, 95)
+        let orbs = vec![
+            BonusOrb::new_with_drop(3, 2, 0),
+            BonusOrb::new_with_drop(7, 3, 0),
+        ];
+        GameWorld::from_custom(55, 7331, bricks, orbs, 260.0, 75, 1, 18_420)
     }
 
-    /// Showcase 1-Shot Viral Short #1: **"The Razor Chimney"**
-    ///
-    /// A glowing 44-brick neon fortress sealed across columns `0..=7` with ONLY a single
-    /// razor-thin right-wall chimney into the open ceiling pocket. Our `0.01°` AI discovers
-    /// the exact bank-shot angle that sends 260 balls behind the ceiling for a 100% wipe!
-    pub fn razor_chimney() -> GameWorld {
-        let mut bricks = Vec::new();
-        let mut add = |col: usize, row: usize, hp: u32| {
-            bricks.push(Brick::new(col, row, hp, false));
-        };
-
-        // Rows 0..=4: vibrant neon monolith across cols 0..=7 (col 8 is the secret chimney!).
-        for row in 0..=4 {
-            for col in 0..=7 {
-                // Hollow diamond core so balls fan out dynamically across every flank!
-                if row == 2 && (col == 3 || col == 4) {
-                    continue;
-                }
-                let dist_center = (col as i32 - 4).abs() + (row as i32 - 2).abs();
-                let hp = (94 - dist_center * 10).max(24) as u32;
-                add(col, row, hp);
-            }
-        }
-        // Row 5: tapered fortress base.
-        for col in [1, 2, 3, 4, 5, 6] {
-            let hp = 24 + (3usize.abs_diff(col) as u32) * 2;
-            add(col, 5, hp);
-        }
-
-        // Authentic `+1` extra-ball pickup orbs tucked inside open cells!
-        let orb_pos = |col: usize, row: usize| BonusOrb {
-            x: (col as f64 + 0.5) * CELL_W,
-            y: TOP_POCKET_H + (row as f64 + 0.5) * CELL_H,
-            collected: false,
-        };
-        let orbs = vec![orb_pos(3, 2), orb_pos(4, 2), orb_pos(8, 3), orb_pos(0, 5)];
-
-        GameWorld::from_bricks_and_orbs(bricks, orbs, 250.0, 300)
-    }
-
-    /// Procedural fortress for endless play and AI benchmarks.
-    pub fn procedural(seed: u64, stage: u32) -> GameWorld {
-        let mut rng =
-            fastrand::Rng::with_seed(seed ^ ((stage as u64).wrapping_mul(0x9E3779B97F4A7C15)));
-        let mut bricks = Vec::new();
-        let base_hp = 50 + stage * 22;
-        let open_col = if rng.bool() { 0 } else { COLS - 1 };
-
-        for row in 0..7 {
-            for col in 0..COLS {
-                if col == open_col && row <= 3 && rng.f32() < 0.85 {
-                    continue;
-                }
-                if rng.f32() < 0.68 {
-                    let hp = base_hp + rng.u32(0..=base_hp);
-                    bricks.push(Brick::new(col, row, hp, false));
-                }
-            }
-        }
-
-        if bricks.is_empty() {
-            bricks.push(Brick::new(4, 2, base_hp, false));
-        }
-
-        let launch_x = 180.0 + rng.f64() * (ARENA_W - 360.0);
-        let balls = (65 + stage as usize * 25).min(240);
-        GameWorld::from_bricks(bricks, launch_x, balls)
+    /// Procedural endless board for AI benchmarks.
+    pub fn procedural(seed: u64, turn: u32) -> GameWorld {
+        let mut w = GameWorld::new_endless(seed);
+        w.turn = turn;
+        w.base_ball_count = (turn as usize * 3 + 25).min(120);
+        w.bricks.clear();
+        w.orbs.clear();
+        w.spawn_rows_from_top(4, true);
+        w.drop_anim = 1.0;
+        w
     }
 }

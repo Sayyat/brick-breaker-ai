@@ -1,13 +1,15 @@
-//! Authentic mobile Brick Breaker / Ballz 60fps vector renderer (`tiny-skia`).
+//! Authentic endless mobile Brick Breaker (Ballz) 60fps vector renderer (`tiny-skia`).
 //!
-//! Renders a clean native-game UI (`SCORE`, `STAGE`, `BEST`, 3-star progress bar,
-//! pulsing `+1` extra-ball pickup orbs, crisp white dotted aim assist, pearl-white
-//! balls with subtle motion trails, shatter shards, and native 3-star `STAGE CLEAR` modal)
-//! with zero artificial video telemetry or angle overlays.
+//! Renders a clean native endless-game interface (`SCORE`, `TURN`, `BEST`), smooth eased
+//! top-down brick/orb row drops (`1` row normally, `4` rows + `×4` ball boost on All Clear!),
+//! pulsing green `+1` extra-ball orbs, clean white dotted aim assist, pearl-white balls with
+//! subtle motion trails, and native `ALL CLEAR! ×4 BALLS` / `GAME OVER` overlays.
 
-use crate::physics::{ARENA_H, ARENA_W, BALL_RADIUS, Brick, FLOOR_Y, GameWorld};
+use crate::physics::{
+    ARENA_H, ARENA_W, BALL_RADIUS, Brick, CELL_H, DANGER_ROW, FLOOR_Y, GameWorld, TOP_POCKET_H,
+};
 use crate::text::TextRenderer;
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::TAU;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,7 +112,7 @@ impl EffectsState {
         }
     }
 
-    pub fn spawn_victory_confetti(&mut self) {
+    pub fn spawn_all_clear_confetti(&mut self) {
         let palette = [
             (255, 86, 120),
             (255, 198, 62),
@@ -119,21 +121,21 @@ impl EffectsState {
             (188, 118, 255),
             (255, 255, 255),
         ];
-        self.shake = 5.0;
-        for i in 0..130 {
+        self.shake = 4.5;
+        for i in 0..110 {
             let x = 80.0 + self.rng.f32() * (ARENA_W as f32 - 160.0);
-            let y = 120.0 + self.rng.f32() * 480.0;
+            let y = 120.0 + self.rng.f32() * 440.0;
             let ang = self.rng.f32() * TAU;
-            let spd = 110.0 + self.rng.f32() * 460.0;
+            let spd = 110.0 + self.rng.f32() * 440.0;
             self.particles.push(Particle {
                 x,
                 y,
                 vx: ang.cos() * spd,
-                vy: ang.sin() * spd - 170.0,
-                size: 6.5 + self.rng.f32() * 8.0,
+                vy: ang.sin() * spd - 160.0,
+                size: 6.0 + self.rng.f32() * 7.5,
                 color: palette[i % palette.len()],
-                life: 1.4 + self.rng.f32() * 1.0,
-                max_life: 2.4,
+                life: 1.15 + self.rng.f32() * 0.85,
+                max_life: 2.0,
                 is_confetti: true,
             });
         }
@@ -158,33 +160,28 @@ pub struct AimGuide<'a> {
 }
 
 pub struct GameHud {
-    pub stage: u32,
     pub best_score: u64,
     pub time_sec: f32,
-    pub show_clear_modal: bool,
     pub footer_hint: Option<&'static str>,
 }
 
-/// Smooth vibrant Ballz / Swipe Brick Breaker HP color gradient.
-pub fn brick_color(hp: u32, is_keystone: bool, theme: Theme) -> (u8, u8, u8) {
-    if is_keystone {
-        return (255, 206, 56);
-    }
+/// Smooth vibrant Ballz HP color gradient.
+pub fn brick_color(hp: u32, theme: Theme) -> (u8, u8, u8) {
     let stops: &[(f32, (u8, u8, u8))] = match theme {
         Theme::ObsidianNeon => &[
-            (1.0, (52, 218, 152)),  // Mint Emerald
-            (22.0, (44, 198, 236)), // Sky Cyan
-            (40.0, (98, 122, 248)), // Periwinkle Indigo
-            (58.0, (186, 86, 246)), // Soft Violet
-            (72.0, (248, 76, 126)), // Coral Rose
-            (84.0, (255, 148, 56)), // Warm Tangerine
+            (1.0, (52, 218, 152)),   // Mint Emerald
+            (24.0, (44, 198, 236)),  // Sky Cyan
+            (48.0, (98, 122, 248)),  // Periwinkle Indigo
+            (72.0, (186, 86, 246)),  // Soft Violet
+            (96.0, (248, 76, 126)),  // Coral Rose
+            (120.0, (255, 148, 56)), // Warm Tangerine
         ],
         Theme::MidnightPrism => &[
             (1.0, (56, 230, 132)),
             (25.0, (252, 205, 68)),
-            (55.0, (252, 124, 58)),
-            (85.0, (248, 66, 114)),
-            (115.0, (176, 78, 248)),
+            (60.0, (252, 124, 58)),
+            (95.0, (248, 66, 114)),
+            (130.0, (176, 78, 248)),
         ],
     };
 
@@ -238,18 +235,17 @@ pub fn render_frame(
     // 1. Sleek matte dark-slate native mobile game backdrop.
     pixmap.fill(Color::from_rgba8(15, 20, 31, 255));
 
-    // Layout: full-bleed mobile playfield (`94%` screen width in portrait!) with authentic top header.
     let (board_x, board_y, scale) = if is_portrait {
-        let s = (pw * 0.945 / ARENA_W as f32).min((ph * 0.72) / ARENA_H as f32);
+        let s = (pw * 0.945 / ARENA_W as f32).min((ph * 0.74) / ARENA_H as f32);
         let bw = ARENA_W as f32 * s;
         let bx = (pw - bw) * 0.5;
-        let by = 248.0;
+        let by = 210.0;
         (bx, by, s)
     } else {
-        let s = ((pw - 44.0) / ARENA_W as f32).min((ph - 128.0) / ARENA_H as f32);
+        let s = ((pw - 44.0) / ARENA_W as f32).min((ph - 122.0) / ARENA_H as f32);
         let bw = ARENA_W as f32 * s;
         let bh = ARENA_H as f32 * s;
-        ((pw - bw) * 0.5, (ph - bh) * 0.5 + 38.0, s)
+        ((pw - bw) * 0.5, (ph - bh) * 0.5 + 34.0, s)
     };
 
     let (shake_x, shake_y) = if effects.shake > 0.1 {
@@ -267,39 +263,43 @@ pub fn render_frame(
     let bw = ARENA_W as f32 * scale;
     let bh = ARENA_H as f32 * scale;
 
-    // 2. Native game header bar (`SCORE`, `STAGE`, 3-star progress bar, `BEST`)
-    draw_game_header(pixmap, world, text, hud, pw, is_portrait, ox, bw);
+    // Smooth ease-out cubic interpolation for rows sliding down from the top!
+    let drop_t = 1.0 - (1.0 - world.drop_anim.clamp(0.0, 1.0)).powi(3);
 
-    // 3. Clean playfield arena surface (no artificial ceiling highlight!).
+    // 2. Clean playfield arena surface.
     fill_rounded_rect(pixmap, ox, oy, bw, bh, 14.0, (20, 26, 40), 255);
-    stroke_rounded_rect(pixmap, ox, oy, bw, bh, 14.0, (44, 56, 82), 200, 2.5);
 
-    // Subtle dashed danger line near bottom of brick zone + clean launch floor line.
+    // Red dashed danger line at `DANGER_ROW`.
     let floor_py = oy + FLOOR_Y as f32 * scale;
-    let danger_py = oy + (ARENA_H as f32 - 220.0) * scale;
+    let danger_py = oy + (TOP_POCKET_H + DANGER_ROW as f64 * CELL_H) as f32 * scale;
     let mut dash_paint = Paint::default();
-    dash_paint.set_color_rgba8(220, 72, 92, 55);
+    dash_paint.set_color_rgba8(230, 74, 96, 70);
     let mut dx = ox + 16.0;
     while dx < ox + bw - 28.0 {
-        if let Some(rect) = Rect::from_xywh(dx, danger_py, 14.0 * scale, 2.0) {
+        if let Some(rect) = Rect::from_xywh(dx, danger_py, 14.0 * scale, 2.2) {
             pixmap.fill_rect(rect, &dash_paint, Transform::identity(), None);
         }
         dx += 28.0 * scale;
     }
 
+    // Subtle launch floor line.
     if let Some(rect) = Rect::from_xywh(ox + 12.0, floor_py + 15.0 * scale, bw - 24.0, 2.0) {
         let mut p = Paint::default();
         p.set_color_rgba8(62, 78, 108, 130);
         pixmap.fill_rect(rect, &p, Transform::identity(), None);
     }
 
-    // 4. Authentic green `+1` extra-ball pickup orbs!
+    // 3. Pulsing green `+1` extra-ball pickup orbs (smoothly sliding down with rows!).
     for orb in &world.orbs {
         if orb.collected {
             continue;
         }
+        let anim_y = orb.prev_y + (orb.y - orb.prev_y) * drop_t as f64;
+        if anim_y < 8.0 {
+            continue;
+        }
         let px = ox + orb.x as f32 * scale;
-        let py = oy + orb.y as f32 * scale;
+        let py = oy + anim_y as f32 * scale;
         let pulse = (hud.time_sec * 4.5).sin() * 0.5 + 0.5;
         let outer_r = (17.5 + pulse * 3.5) * scale;
         stroke_circle(
@@ -315,12 +315,18 @@ pub fn render_frame(
         fill_circle(pixmap, px, py, 4.5 * scale, (235, 255, 245), 255);
     }
 
-    // 5. Rounded game bricks with soft bevel, hit pop, and clean centered numbers.
+    // 4. Rounded game bricks (smoothly sliding down from top edge on turn transitions!).
     for b in &world.bricks {
         if b.hp == 0 {
             continue;
         }
-        let base_col = brick_color(b.hp, b.is_keystone, theme);
+        let anim_y0 = b.prev_y0 + (b.y0 - b.prev_y0) * drop_t as f64;
+        let bh_cell = b.y1 - b.y0;
+        if anim_y0 + bh_cell < 4.0 {
+            continue;
+        }
+
+        let base_col = brick_color(b.hp, theme);
         let flash = b.hit_flash;
         let col = brighten(base_col, flash * 0.65);
         let top_hi = brighten(col, 0.24);
@@ -328,9 +334,9 @@ pub fn render_frame(
 
         let pop = flash * 2.8 * scale;
         let rx = ox + b.x0 as f32 * scale - pop * 0.5;
-        let ry = oy + b.y0 as f32 * scale - pop * 0.5;
+        let ry = oy + anim_y0 as f32 * scale - pop * 0.5;
         let rw = (b.x1 - b.x0) as f32 * scale + pop;
-        let rh = (b.y1 - b.y0) as f32 * scale + pop;
+        let rh = bh_cell as f32 * scale + pop;
         let rad = 12.0 * scale;
 
         fill_rounded_rect(pixmap, rx, ry + 3.0 * scale, rw, rh, rad, bot_sh, 255);
@@ -359,12 +365,24 @@ pub fn render_frame(
         );
     }
 
-    // 6. Authentic real-game clean white dotted aim line (zero angle numbers!).
+    // Repaint top backdrop mask above `oy` so bricks sliding in from above are cleanly clipped!
+    if let Some(top_mask) = Rect::from_xywh(0.0, 0.0, pw, oy.max(1.0)) {
+        let mut mask_paint = Paint::default();
+        mask_paint.set_color_rgba8(15, 20, 31, 255);
+        pixmap.fill_rect(top_mask, &mask_paint, Transform::identity(), None);
+    }
+    // Crisp playfield outer border drawn over the top mask.
+    stroke_rounded_rect(pixmap, ox, oy, bw, bh, 14.0, (44, 56, 82), 210, 2.5);
+
+    // 5. Native endless game header (`||`, `SCORE`, `TURN`, `BEST`) drawn cleanly above the arena!
+    draw_game_header(pixmap, world, text, hud, pw, is_portrait, ox, bw);
+
+    // 6. Real white dotted aim assist line (zero angle numbers!).
     if let Some(guide) = aim {
         draw_real_aim_dots(pixmap, ox, oy, scale, guide);
     }
 
-    // 7. Launch point & clean `×300` ball counter (shows live arrived count as balls zip back!).
+    // 7. Floor launch orb & live ball count (`×75`, or glowing `×300  ×4` on All-Clear boost!).
     let ly = floor_py;
     let arrived_count = world.balls.iter().filter(|b| !b.active).count();
     let parked_x = if world.shot_active {
@@ -385,6 +403,18 @@ pub fn render_frame(
         } else {
             parked_x
         };
+        if world.shot_multiplier > 1 && !world.shot_active {
+            // Subtle warm gold ring around orb when `×4` All-Clear boost is active!
+            stroke_circle(
+                pixmap,
+                orb_x,
+                ly,
+                (BALL_RADIUS as f32 + 5.5) * scale,
+                (255, 208, 72),
+                210,
+                3.0 * scale,
+            );
+        }
         fill_circle(
             pixmap,
             orb_x,
@@ -404,21 +434,49 @@ pub fn render_frame(
     } else if world.recalling {
         (parked_x, arrived_count)
     } else {
-        (parked_x, world.ball_count)
+        (parked_x, world.active_ball_count())
     };
     if shown_count > 0 {
         let label = format!("×{shown_count}");
+        let col = if world.shot_multiplier > 1 {
+            (255, 220, 102)
+        } else {
+            (225, 234, 248)
+        };
         text.draw_centered(
             pixmap,
             counter_x,
             ly + 42.0 * scale,
             27.0 * scale,
             &label,
-            (225, 234, 248),
+            col,
             None,
         );
     }
-    if world.bonus_balls_collected > 0 {
+    if world.shot_multiplier > 1 && !world.shot_active {
+        // Clean compact `×4` gold pill right beside the boosted counter so the rule is unmistakable!
+        let pill_x = counter_x + 48.0 * scale;
+        let pill_y = ly + 20.0 * scale;
+        fill_rounded_rect(
+            pixmap,
+            pill_x,
+            pill_y,
+            46.0 * scale,
+            28.0 * scale,
+            10.0 * scale,
+            (255, 198, 56),
+            245,
+        );
+        text.draw_centered(
+            pixmap,
+            pill_x + 23.0 * scale,
+            pill_y + 21.0 * scale,
+            21.0 * scale,
+            &format!("×{}", world.shot_multiplier),
+            (20, 24, 34),
+            None,
+        );
+    } else if world.bonus_balls_collected > 0 {
         let plus = format!("+{}", world.bonus_balls_collected);
         text.draw_centered(
             pixmap,
@@ -431,7 +489,7 @@ pub fn render_frame(
         );
     }
 
-    // 8. Clean pearl-white balls with subtle, natural white motion trails (no sci-fi color swap!).
+    // 8. Pearl-white balls with subtle motion trails.
     for ball in &world.balls {
         if !ball.active {
             continue;
@@ -495,10 +553,57 @@ pub fn render_frame(
         }
     }
 
-    // 10. Minimalist mobile bottom bar (authentic game chrome) or desktop controls hint.
+    // 10. Brief native `ALL CLEAR!  ×4 BALLS` floating toast in the open lower-center area!
+    if world.all_clear_toast > 0.05 {
+        let fade = (world.all_clear_toast / 0.45).min(1.0);
+        let tw = 380.0 * scale;
+        let th = 104.0 * scale;
+        let tx = ox + (bw - tw) * 0.5;
+        let ty = oy + bh * 0.62;
+        fill_rounded_rect(
+            pixmap,
+            tx,
+            ty,
+            tw,
+            th,
+            24.0 * scale,
+            (16, 22, 36),
+            (fade * 228.0) as u8,
+        );
+        stroke_rounded_rect(
+            pixmap,
+            tx,
+            ty,
+            tw,
+            th,
+            24.0 * scale,
+            (255, 206, 68),
+            (fade * 240.0) as u8,
+            3.0 * scale,
+        );
+        text.draw_centered(
+            pixmap,
+            ox + bw * 0.5,
+            ty + 48.0 * scale,
+            36.0 * scale,
+            "ALL CLEAR!",
+            (255, 218, 86),
+            None,
+        );
+        text.draw_centered(
+            pixmap,
+            ox + bw * 0.5,
+            ty + 84.0 * scale,
+            26.0 * scale,
+            "NEXT SHOT ×4 BALLS",
+            (108, 242, 178),
+            None,
+        );
+    }
+
+    // 11. Minimalist mobile bottom recall button (`⌄`) or desktop hint.
     if is_portrait {
-        let tray_y = oy + bh + 46.0;
-        // Subtle recall / bottom bar pill just like real Bricks Breaker Quest
+        let tray_y = oy + bh + 44.0;
         if world.shot_active {
             fill_rounded_rect(
                 pixmap,
@@ -521,7 +626,6 @@ pub fn render_frame(
                 170,
                 2.0,
             );
-            // Downward double-chevron recall icon
             draw_recall_icon(pixmap, pw * 0.5, tray_y + 28.0, (168, 184, 212));
         }
     } else if let Some(hint) = hud.footer_hint {
@@ -529,65 +633,47 @@ pub fn render_frame(
             pixmap,
             pw * 0.5,
             ph - 16.0,
-            16.0,
+            15.5,
             hint,
             (130, 148, 178),
             None,
         );
     }
 
-    // 11. Native 3-star `STAGE CLEAR` modal when stage finishes!
-    if hud.show_clear_modal {
-        let mw = bw * 0.78;
-        let mh = 290.0 * scale;
+    // 12. Real Game Over overlay if a brick crosses the red danger line.
+    if world.game_over {
+        let mw = bw * 0.76;
+        let mh = 230.0 * scale;
         let mx = ox + (bw - mw) * 0.5;
-        let my = oy + bh * 0.34;
-        fill_rounded_rect(pixmap, mx, my, mw, mh, 28.0, (18, 24, 38), 240);
-        stroke_rounded_rect(pixmap, mx, my, mw, mh, 28.0, (74, 96, 138), 235, 3.5);
-
-        // 3 large golden vector stars!
-        let star_y = my + 74.0 * scale;
-        let star_gap = 86.0 * scale;
-        draw_star(
-            pixmap,
-            ox + bw * 0.5 - star_gap,
-            star_y + 10.0 * scale,
-            32.0 * scale,
-            (255, 206, 62),
-        );
-        draw_star(
-            pixmap,
-            ox + bw * 0.5,
-            star_y - 4.0 * scale,
-            40.0 * scale,
-            (255, 218, 82),
-        );
-        draw_star(
-            pixmap,
-            ox + bw * 0.5 + star_gap,
-            star_y + 10.0 * scale,
-            32.0 * scale,
-            (255, 206, 62),
-        );
-
-        let stage_title = format!("STAGE {} CLEAR", hud.stage);
+        let my = oy + bh * 0.36;
+        fill_rounded_rect(pixmap, mx, my, mw, mh, 26.0, (18, 24, 38), 242);
+        stroke_rounded_rect(pixmap, mx, my, mw, mh, 26.0, (235, 76, 102), 235, 3.5);
         text.draw_centered(
             pixmap,
             ox + bw * 0.5,
-            my + 180.0 * scale,
-            50.0 * scale,
-            &stage_title,
-            (255, 255, 255),
+            my + 92.0 * scale,
+            48.0 * scale,
+            "GAME OVER",
+            (255, 102, 122),
             None,
         );
-        let score_line = format!("SCORE  {}", format_num(world.score));
+        let sc = format!("SCORE  {}  •  TURN {}", format_num(world.score), world.turn);
         text.draw_centered(
             pixmap,
             ox + bw * 0.5,
-            my + 236.0 * scale,
-            32.0 * scale,
-            &score_line,
-            (158, 178, 210),
+            my + 150.0 * scale,
+            28.0 * scale,
+            &sc,
+            (215, 226, 245),
+            None,
+        );
+        text.draw_centered(
+            pixmap,
+            ox + bw * 0.5,
+            my + 196.0 * scale,
+            22.0 * scale,
+            "Press [R] to play again",
+            (135, 154, 185),
             None,
         );
     }
@@ -604,13 +690,12 @@ fn draw_game_header(
     ox: f32,
     bw: f32,
 ) {
-    let pct = (world.clear_pct() / 100.0).clamp(0.0, 1.0) as f32;
     let best = hud.best_score.max(world.score);
 
     if is_portrait {
         // Subtle pause icon button on top-left
         let btn_x = ox + 36.0;
-        let btn_y = 112.0;
+        let btn_y = 128.0;
         fill_circle(pixmap, btn_x, btn_y, 30.0, (28, 36, 54), 255);
         fill_rounded_rect(
             pixmap,
@@ -633,11 +718,11 @@ fn draw_game_header(
             255,
         );
 
-        // SCORE (left of center)
+        // SCORE (left)
         text.draw_centered(
             pixmap,
-            ox + 178.0,
-            96.0,
+            ox + 190.0,
+            108.0,
             24.0,
             "SCORE",
             (128, 146, 178),
@@ -645,23 +730,31 @@ fn draw_game_header(
         );
         text.draw_centered(
             pixmap,
-            ox + 178.0,
-            138.0,
-            38.0,
+            ox + 190.0,
+            152.0,
+            40.0,
             &format_num(world.score),
             (248, 252, 255),
             None,
         );
 
-        // STAGE (center)
-        let st = format!("STAGE {}", hud.stage);
-        text.draw_centered(pixmap, pw * 0.5, 122.0, 44.0, &st, (255, 255, 255), None);
+        // TURN (center — genuine live endless round counter!)
+        text.draw_centered(pixmap, pw * 0.5, 108.0, 24.0, "TURN", (128, 146, 178), None);
+        text.draw_centered(
+            pixmap,
+            pw * 0.5,
+            152.0,
+            46.0,
+            &world.turn.to_string(),
+            (255, 255, 255),
+            None,
+        );
 
         // BEST (right)
         text.draw_centered(
             pixmap,
-            ox + bw - 120.0,
-            96.0,
+            ox + bw - 126.0,
+            108.0,
             24.0,
             "BEST",
             (128, 146, 178),
@@ -669,49 +762,24 @@ fn draw_game_header(
         );
         text.draw_centered(
             pixmap,
-            ox + bw - 120.0,
-            138.0,
-            38.0,
+            ox + bw - 126.0,
+            152.0,
+            40.0,
             &format_num(best),
             (255, 208, 86),
             None,
         );
-
-        // Authentic 3-star stage progress bar right above the playfield!
-        let bar_w = bw * 0.56;
-        let bar_x = (pw - bar_w) * 0.5;
-        let bar_y = 186.0;
-        fill_rounded_rect(pixmap, bar_x, bar_y, bar_w, 14.0, 7.0, (28, 36, 54), 255);
-        if pct > 0.01 {
-            fill_rounded_rect(
-                pixmap,
-                bar_x,
-                bar_y,
-                (bar_w * pct).max(14.0),
-                14.0,
-                7.0,
-                (255, 202, 68),
-                255,
-            );
-        }
-        for (i, thresh) in [0.33_f32, 0.66, 0.99].iter().enumerate() {
-            let sx = bar_x + bar_w * ((i + 1) as f32 / 3.0);
-            let lit = pct >= *thresh;
-            let col = if lit { (255, 212, 72) } else { (64, 78, 108) };
-            draw_star(pixmap, sx, bar_y + 7.0, if lit { 18.0 } else { 15.0 }, col);
-        }
     } else {
-        // Clean compact desktop top bar
-        let st = format!("STAGE {}", hud.stage);
-        text.draw_centered(pixmap, pw * 0.5, 42.0, 28.0, &st, (255, 255, 255), None);
+        let tn = format!("TURN {}", world.turn);
+        text.draw_centered(pixmap, pw * 0.5, 40.0, 28.0, &tn, (255, 255, 255), None);
         let sc = format!("SCORE  {}", format_num(world.score));
-        text.draw_left(pixmap, ox + 4.0, 42.0, 22.0, &sc, (195, 210, 235), 1.0);
+        text.draw_left(pixmap, ox + 4.0, 40.0, 22.0, &sc, (195, 210, 235), 1.0);
         let bs = format!("BEST  {}", format_num(best));
         let bw_txt = text.measure_width(&bs, 22.0);
         text.draw_left(
             pixmap,
             ox + bw - bw_txt - 4.0,
-            42.0,
+            40.0,
             22.0,
             &bs,
             (255, 208, 86),
@@ -760,37 +828,6 @@ fn draw_real_aim_dots(pixmap: &mut Pixmap, ox: f32, oy: f32, scale: f32, guide: 
         if accum_dist > max_visible_dist {
             break;
         }
-    }
-}
-
-fn draw_star(pixmap: &mut Pixmap, cx: f32, cy: f32, outer_r: f32, color: (u8, u8, u8)) {
-    let inner_r = outer_r * 0.44;
-    let mut pb = PathBuilder::new();
-    for i in 0..10 {
-        let ang = -FRAC_PI_2 + (i as f32) * (TAU / 10.0);
-        let r = if i % 2 == 0 { outer_r } else { inner_r };
-        let x = cx + ang.cos() * r;
-        let y = cy + ang.sin() * r;
-        if i == 0 {
-            pb.move_to(x, y);
-        } else {
-            pb.line_to(x, y);
-        }
-    }
-    pb.close();
-    if let Some(path) = pb.finish() {
-        let mut paint = Paint {
-            anti_alias: true,
-            ..Default::default()
-        };
-        paint.set_color_rgba8(color.0, color.1, color.2, 255);
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
     }
 }
 

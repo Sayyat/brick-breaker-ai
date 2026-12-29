@@ -44,7 +44,8 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
     let mut coarse: Vec<(f64, f64)> = Vec::with_capacity(1600);
 
     // Stage 1: Fine `0.1°` sweep across the full 12.0°..=168.0° firing arc (1,561 real sims).
-    let proxy_stage1 = world.ball_count.clamp(1, 20);
+    let active_balls = world.active_ball_count();
+    let proxy_stage1 = active_balls.clamp(1, 20);
     let mut deg_tenths = 120i32;
     let mut damage_sum = 0.0_f64;
     let mut damage_cnt = 0usize;
@@ -75,7 +76,7 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
     }
 
     // Stage 2: Refine around top 10 peaks (`±0.45°` at `0.05°` step) using 70-ball proxy.
-    let proxy_stage2 = world.ball_count.clamp(1, 70);
+    let proxy_stage2 = active_balls.clamp(1, 70);
     let mut stage2: Vec<(f64, f64)> = Vec::new();
     for &peak in &peaks {
         for step in -9..=9 {
@@ -100,7 +101,7 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
 
     // Stage 3: Exact `0.01°` full-ball-count precision lock around top 8 candidates!
     let mut best_angle = top_fine_centers.first().copied().unwrap_or(60.0);
-    let mut best_stats = world.simulate_volley_headless(best_angle, world.ball_count);
+    let mut best_stats = world.simulate_volley_headless(best_angle, active_balls);
     let mut best_score = score_volley(&best_stats, goal);
     angles_tested += 1;
 
@@ -108,7 +109,7 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
         for step in -20..=20 {
             let ang = ((center * 100.0).round() as i32 + step) as f64 * 0.01;
             let ang = ang.clamp(10.0, 170.0);
-            let stats = world.simulate_volley_headless(ang, world.ball_count);
+            let stats = world.simulate_volley_headless(ang, active_balls);
             let sc = score_volley(&stats, goal);
             angles_tested += 1;
             if sc > best_score {
@@ -119,7 +120,7 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
         }
     }
 
-    let scale_factor = world.ball_count as f64 / proxy_stage1 as f64;
+    let scale_factor = active_balls as f64 / proxy_stage1 as f64;
     let naive_avg_damage = if damage_cnt > 0 {
         (damage_sum / damage_cnt as f64) * scale_factor
     } else {
@@ -230,13 +231,13 @@ mod tests {
 
     #[test]
     fn preview_ray_matches_real_ball_trajectory_bit_for_bit() {
-        let mut world = LevelFactory::razor_chimney();
-        world.ball_count = 1;
+        let mut world = LevelFactory::endless_all_clear_showcase();
+        world.base_ball_count = 1;
+        world.shot_multiplier = 1;
         let angle = 46.80;
         let ray = trace_preview_ray(&world.bricks, world.launch_x, angle, 4, 4000.0);
-        assert!(ray.len() >= 4, "Expected multi-bounce preview ray");
+        assert!(ray.len() >= 3, "Expected multi-bounce preview ray");
 
-        // Launch 1 real ball and record its exact positions at each velocity direction change.
         world.start_shot(angle);
         let mut evs = Vec::new();
         let mut prev_dir: Option<(f64, f64)> = None;
@@ -255,7 +256,6 @@ mod tests {
                     real_bounces.push((b.x, b.y));
                 }
                 prev_dir = Some(cur_dir);
-                // Every frame of the first ball before any brick breaks must lie on the preview ray!
                 if real_bounces.len() <= 3 {
                     let mut min_dist = f64::MAX;
                     for seg in ray.windows(2) {
@@ -282,38 +282,39 @@ mod tests {
     }
 
     #[test]
-    fn razor_chimney_reaches_ceiling_and_wipes_high_percentage() {
-        let mut world = LevelFactory::razor_chimney();
-        let res = find_best_angle(&world, ShotGoal::MaxClear);
-        if !res.best_stats.cleared_all {
-            world.start_shot(res.best_angle_deg);
-            let mut evs = Vec::new();
-            for _ in 0..(21 * 60) {
-                world.step_frame(false, &mut evs);
-                if !world.shot_active {
-                    break;
-                }
-            }
-            for b in world.bricks.iter().filter(|b| b.is_alive()) {
-                eprintln!(
-                    "SURVIVED brick: col={} row={} hp={}/{}",
-                    (b.x0 / 100.0) as usize,
-                    b.row,
-                    b.hp,
-                    b.max_hp
-                );
+    fn endless_all_clear_drops_four_rows_and_grants_x4_balls() {
+        let mut world = LevelFactory::endless_all_clear_showcase();
+        let initial_base = world.base_ball_count;
+        let res1 = find_best_angle(&world, ShotGoal::MaxClear);
+        assert!(
+            res1.best_stats.cleared_all,
+            "Turn 1 should All Clear, left {} bricks at {:.2}°",
+            res1.best_stats.remaining_bricks, res1.best_angle_deg
+        );
+
+        world.start_shot(res1.best_angle_deg);
+        let mut evs = Vec::new();
+        for _ in 0..(21 * 60) {
+            world.step_frame(false, &mut evs);
+            if !world.shot_active {
+                break;
             }
         }
+        assert_eq!(world.remaining_bricks(), 0);
+        world.advance_turn();
+
+        // Real endless All-Clear rule: 4 fresh rows drop from top + next shot is x4 balls!
+        assert_eq!(world.shot_multiplier, 4);
+        assert!(world.active_ball_count() >= initial_base * 4);
+        let max_row = world.bricks.iter().map(|b| b.row).max().unwrap_or(0);
+        assert_eq!(max_row, 3, "Expected 4 fresh rows (0..=3) after All Clear");
+
+        // Verify the x4 boosted shot clears the 4 fresh rows too!
+        let res2 = find_best_angle(&world, ShotGoal::MaxClear);
         assert!(
-            res.best_stats.ceiling_entries > 40,
-            "Expected ceiling trap, got {} entries at {:.2}°",
-            res.best_stats.ceiling_entries,
-            res.best_angle_deg
-        );
-        assert!(
-            res.best_stats.cleared_all,
-            "Expected 100% single-shot wipe, left {} bricks at {:.2}° (ceiling={})",
-            res.best_stats.remaining_bricks, res.best_angle_deg, res.best_stats.ceiling_entries
+            res2.best_stats.cleared_all,
+            "x4 boosted Turn 2 should All Clear 4 fresh rows! Left {} bricks at {:.2}° (ceiling={})",
+            res2.best_stats.remaining_bricks, res2.best_angle_deg, res2.best_stats.ceiling_entries
         );
     }
 }
