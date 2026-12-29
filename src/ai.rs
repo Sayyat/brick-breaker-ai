@@ -283,36 +283,83 @@ mod tests {
 
     #[test]
     fn turn_drop_logic_handles_1_2_3_and_4_rows() {
-        // 1) Brick at row 0 -> drops 1 row
-        let mut w1 =
-            GameWorld::from_custom(10, 1, vec![Brick::new(4, 0, 10)], vec![], 450.0, 10, 1, 0);
-        assert_eq!(w1.compute_drop_rows(), (1, false));
+        // 0 rows left (All Clear) -> 4 new rows + x4 balls
+        let mut w0 = GameWorld::from_custom(10, 1, vec![], vec![], 450.0, 20, 1, 0);
+        assert_eq!(w0.compute_drop_rows(), (4, true));
+        w0.advance_turn();
+        assert_eq!(w0.shot_multiplier, 4);
+        assert_eq!(w0.active_ball_count(), 80);
+        assert_eq!(w0.bricks.iter().map(|b| b.row).max().unwrap_or(0), 3);
+
+        // 1 row left (even multiple bricks on that single row) -> 3 new rows
+        let mut w1 = GameWorld::from_custom(
+            10,
+            2,
+            vec![Brick::new(2, 1, 10), Brick::new(6, 1, 12)],
+            vec![],
+            450.0,
+            10,
+            1,
+            0,
+        );
+        assert_eq!(w1.compute_drop_rows(), (3, false));
         w1.advance_turn();
         assert_eq!(w1.shot_multiplier, 1);
+        assert!(w1.bricks.iter().any(|b| b.row == 4));
 
-        // 2) Top 2 rows empty (brick at row 2) -> drops 2 rows
-        let mut w2 =
-            GameWorld::from_custom(10, 2, vec![Brick::new(4, 2, 10)], vec![], 450.0, 10, 1, 0);
+        // 2 rows left -> 2 new rows
+        let mut w2 = GameWorld::from_custom(
+            10,
+            3,
+            vec![Brick::new(2, 0, 10), Brick::new(5, 2, 10)],
+            vec![],
+            450.0,
+            10,
+            1,
+            0,
+        );
         assert_eq!(w2.compute_drop_rows(), (2, false));
         w2.advance_turn();
         assert_eq!(w2.shot_multiplier, 1);
         assert!(w2.bricks.iter().any(|b| b.row == 4));
 
-        // 3) Top 3+ rows empty (brick at row 3) -> drops 3 rows cleanly
-        let mut w3 =
-            GameWorld::from_custom(10, 3, vec![Brick::new(4, 3, 10)], vec![], 450.0, 10, 1, 0);
-        assert_eq!(w3.compute_drop_rows(), (3, false));
+        // 3 rows left -> 1 new row
+        let mut w3 = GameWorld::from_custom(
+            10,
+            4,
+            vec![
+                Brick::new(1, 0, 10),
+                Brick::new(3, 1, 10),
+                Brick::new(5, 2, 10),
+            ],
+            vec![],
+            450.0,
+            10,
+            1,
+            0,
+        );
+        assert_eq!(w3.compute_drop_rows(), (1, false));
         w3.advance_turn();
         assert_eq!(w3.shot_multiplier, 1);
-        assert!(w3.bricks.iter().any(|b| b.row == 6));
+        assert!(w3.bricks.iter().any(|b| b.row == 3));
 
-        // 4) All Clear (0 bricks) -> drops 4 rows + grants x4 balls for next shot!
-        let mut w4 = GameWorld::from_custom(10, 4, vec![], vec![], 450.0, 20, 1, 0);
-        assert_eq!(w4.compute_drop_rows(), (4, true));
-        w4.advance_turn();
-        assert_eq!(w4.shot_multiplier, 4);
-        assert_eq!(w4.active_ball_count(), 80);
-        assert_eq!(w4.bricks.iter().map(|b| b.row).max().unwrap_or(0), 3);
+        // 4+ rows left -> still 1 new row
+        let w4 = GameWorld::from_custom(
+            10,
+            5,
+            vec![
+                Brick::new(1, 0, 10),
+                Brick::new(2, 1, 10),
+                Brick::new(3, 2, 10),
+                Brick::new(4, 3, 10),
+            ],
+            vec![],
+            450.0,
+            10,
+            1,
+            0,
+        );
+        assert_eq!(w4.compute_drop_rows(), (1, false));
     }
 
     #[test]

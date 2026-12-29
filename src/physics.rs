@@ -344,33 +344,25 @@ impl GameWorld {
         }
     }
 
-    /// Computes how many rows (`1..=4`) drop at the end of a turn:
-    /// - **All Clear (0 bricks left):** drops **`4` rows** and grants **`×4` balls** for the next shot.
-    /// - **Normal turn:** drops **`1`, `2`, or `3` rows** based on open space at the top of the board,
-    ///   capped safely so low bricks aren't unfairly teleported across the danger line from multiple rows up.
+    /// Computes how many new rows (`1..=4`) drop from the top at the end of a turn
+    /// based strictly on how many occupied rows remain on the board:
+    /// - `0` rows left (All Clear) → **`4` new rows** (+ `×4` balls for the next shot)
+    /// - `1` row left              → **`3` new rows**
+    /// - `2` rows left             → **`2` new rows**
+    /// - `3+` rows left            → **`1` new row**
     pub fn compute_drop_rows(&self) -> (usize, bool) {
-        let mut min_row = usize::MAX;
-        let mut max_row = 0usize;
-        let mut any = false;
+        let mut row_mask = 0u32;
         for b in &self.bricks {
-            if b.is_alive() {
-                any = true;
-                min_row = min_row.min(b.row);
-                max_row = max_row.max(b.row);
+            if b.is_alive() && b.row < 32 {
+                row_mask |= 1u32 << b.row;
             }
         }
-        if !any {
-            return (4, true);
-        }
-        let desired = if min_row >= 3 {
-            3
-        } else if min_row == 2 {
-            2
+        let occupied_rows = row_mask.count_ones() as usize;
+        if occupied_rows == 0 {
+            (4, true)
         } else {
-            1
-        };
-        let safe_max = (DANGER_ROW - 1).saturating_sub(max_row).max(1);
-        (desired.min(safe_max), false)
+            (4usize.saturating_sub(occupied_rows).max(1), false)
+        }
     }
 
     /// Advances the turn after all balls have returned:
