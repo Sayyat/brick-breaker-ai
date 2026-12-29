@@ -553,8 +553,8 @@ pub fn render_frame(
         }
     }
 
-    // 10. Ultra-minimal floating golden `×4` pop on All Clear (no heavy box or technical text!).
-    if world.all_clear_toast > 0.05 {
+    // 10. Ultra-minimal floating golden `×2`/`×3`/`×4` pop when multiple rows drop!
+    if world.all_clear_toast > 0.05 && world.shot_multiplier > 1 {
         let frac = (world.all_clear_toast / 1.15).clamp(0.0, 1.0);
         let rise = (1.0 - frac) * 34.0 * scale;
         let pop_y = oy + bh * 0.64 - rise;
@@ -566,12 +566,13 @@ pub fn render_frame(
             (255, 206, 68),
             (frac * 44.0) as u8,
         );
+        let mult_str = format!("×{}", world.shot_multiplier);
         text.draw_centered(
             pixmap,
             ox + bw * 0.5,
             pop_y,
             78.0 * scale,
-            "×4",
+            &mult_str,
             (255, 218, 86),
             Some((14, 18, 30, 3.5 * scale)),
         );

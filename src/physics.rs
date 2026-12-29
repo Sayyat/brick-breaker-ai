@@ -366,21 +366,23 @@ impl GameWorld {
     }
 
     /// Advances the turn after all balls have returned:
-    /// - Normal turn: drops `1..=3` rows smoothly based on cleared top space (`×1` balls).
-    /// - **All Clear:** drops **`4` fresh rows** from the top AND activates **`×4` balls** for the next shot!
+    /// - Drops `drop_rows` (`4 - occupied_rows`, clamped to `1..=4`) new rows from the top.
+    /// - Multiplies the next single shot's balls by `drop_rows` (`×4`, `×3`, `×2`, or `×1`).
     pub fn advance_turn(&mut self) {
         self.bricks.retain(|b| b.is_alive());
         self.orbs.retain(|o| !o.collected);
 
         let (drop_rows, all_clear) = self.compute_drop_rows();
         self.turn += 1;
+        self.shot_multiplier = drop_rows;
+
+        if drop_rows > 1 {
+            self.all_clear_toast = 1.15;
+        }
 
         if all_clear {
-            self.shot_multiplier = 4;
-            self.all_clear_toast = 1.15;
             self.spawn_rows_from_top(4, true);
         } else {
-            self.shot_multiplier = 1;
             for b in &mut self.bricks {
                 b.shift_down(drop_rows);
             }

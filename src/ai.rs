@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(w0.active_ball_count(), 80);
         assert_eq!(w0.bricks.iter().map(|b| b.row).max().unwrap_or(0), 3);
 
-        // 1 row left (even multiple bricks on that single row) -> 3 new rows
+        // 1 row left (even multiple bricks on that single row) -> 3 new rows + x3 balls
         let mut w1 = GameWorld::from_custom(
             10,
             2,
@@ -304,10 +304,11 @@ mod tests {
         );
         assert_eq!(w1.compute_drop_rows(), (3, false));
         w1.advance_turn();
-        assert_eq!(w1.shot_multiplier, 1);
+        assert_eq!(w1.shot_multiplier, 3);
+        assert_eq!(w1.active_ball_count(), 30);
         assert!(w1.bricks.iter().any(|b| b.row == 4));
 
-        // 2 rows left -> 2 new rows
+        // 2 rows left -> 2 new rows + x2 balls
         let mut w2 = GameWorld::from_custom(
             10,
             3,
@@ -320,10 +321,11 @@ mod tests {
         );
         assert_eq!(w2.compute_drop_rows(), (2, false));
         w2.advance_turn();
-        assert_eq!(w2.shot_multiplier, 1);
+        assert_eq!(w2.shot_multiplier, 2);
+        assert_eq!(w2.active_ball_count(), 20);
         assert!(w2.bricks.iter().any(|b| b.row == 4));
 
-        // 3 rows left -> 1 new row
+        // 3 rows left -> 1 new row + x1 balls
         let mut w3 = GameWorld::from_custom(
             10,
             4,
@@ -341,6 +343,7 @@ mod tests {
         assert_eq!(w3.compute_drop_rows(), (1, false));
         w3.advance_turn();
         assert_eq!(w3.shot_multiplier, 1);
+        assert_eq!(w3.active_ball_count(), 10);
         assert!(w3.bricks.iter().any(|b| b.row == 3));
 
         // 4+ rows left -> still 1 new row

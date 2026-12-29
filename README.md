@@ -6,8 +6,8 @@ Built for [**Sayat Labs**](https://www.youtube.com/@sayatlabs).
 
 ## Features
 - **Authentic Endless Ballz Rules (`src/physics.rs`):**
-  - After every normal turn, bricks and green `+1` extra-ball orbs slide smoothly down 1 row and a new row spawns from the top.
-  - On an **All Clear** (0 bricks left), **4 fresh rows** cascade down from the top and your next shot receives a special **`×4` ball multiplier** (`×75 → ×308 → ×316`)!
+  - After each turn, the number of new rows dropping from the top depends on remaining occupied rows (`0` left → `4` rows, `1` left → `3` rows, `2` left → `2` rows, `3+` left → `1` row).
+  - For the next single shot, your ball count multiplies by the exact number of newly added rows (`×4`, `×3`, `×2`, or `×1`)!
   - Smooth magnetic ball return to the floor when the board clears or when recalling balls (`C`).
 - **Bit-Exact Physics & Lookahead AI (`src/ai.rs`):** Exact `480 Hz` circle-vs-rounded-brick collision shared bit-for-bit between live physics and the white dotted aim assist line, plus a multi-stage physics AI optimizer.
 - **Soft Velvety Wooden Marimba ASMR (`src/audio.rs`):** Warm `C4–G5` (`261–784 Hz`) felt-mallet rosewood marimba tones, gentle bubble-pop brick breaks, low-pass filtered warm stereo room ambiance, and a plush `C-Maj9` chord on All Clear.
