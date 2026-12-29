@@ -5,20 +5,27 @@
 //! headless AI evaluation and 60fps video rendering.
 
 pub const ARENA_W: f64 = 900.0;
-pub const ARENA_H: f64 = 1170.0;
+pub const ARENA_H: f64 = 1220.0;
 pub const COLS: usize = 9;
 pub const CELL_W: f64 = ARENA_W / COLS as f64; // 100.0
 pub const CELL_H: f64 = 84.0;
-pub const TOP_POCKET_H: f64 = 112.0; // Generous ceiling pocket above row 0!
+pub const TOP_POCKET_H: f64 = 112.0; // Headroom above row 0
 pub const BRICK_PAD_X: f64 = 5.5;
 pub const BRICK_PAD_Y: f64 = 5.5;
 pub const BRICK_CORNER_R: f64 = 10.0;
 pub const BALL_RADIUS: f64 = 10.5;
 pub const BALL_SPEED: f64 = 1950.0;
-pub const FLOOR_Y: f64 = ARENA_H - BALL_RADIUS - 10.0; // 1149.5
+pub const FLOOR_Y: f64 = ARENA_H - BALL_RADIUS - 14.0; // 1195.5
 pub const SUBSTEPS: usize = 8;
 pub const FRAME_DT: f64 = 1.0 / 60.0;
-pub const TRAIL_LEN: usize = 6;
+pub const TRAIL_LEN: usize = 5;
+
+#[derive(Clone, Debug)]
+pub struct BonusOrb {
+    pub x: f64,
+    pub y: f64,
+    pub collected: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct Brick {
@@ -113,6 +120,10 @@ pub enum SimEvent {
     BallLaunched {
         x: f64,
     },
+    OrbCollected {
+        x: f64,
+        y: f64,
+    },
     BrickHit {
         x: f64,
         y: f64,
@@ -132,7 +143,6 @@ pub struct VolleyStats {
     pub ceiling_entries: u32,
     pub ceiling_hits: u32,
     pub lowest_row_damage: u64,
-    pub keystone_destroyed: bool,
     pub cleared_all: bool,
     pub duration_sec: f64,
 }
@@ -140,16 +150,19 @@ pub struct VolleyStats {
 #[derive(Clone, Debug)]
 pub struct GameWorld {
     pub bricks: Vec<Brick>,
+    pub orbs: Vec<BonusOrb>,
     pub balls: Vec<Ball>,
     pub launch_x: f64,
     pub next_launch_x: Option<f64>,
     pub ball_count: usize,
+    pub bonus_balls_collected: usize,
     pub balls_to_spawn: usize,
     pub spawn_angle_deg: f64,
     pub spawn_timer: f64,
     pub fire_interval: f64,
     pub shot_elapsed: f64,
     pub total_hits: u64,
+    pub score: u64,
     pub shot_hits: u64,
     pub shot_bricks_destroyed: u32,
     pub ceiling_entries: u32,
@@ -161,19 +174,31 @@ pub struct GameWorld {
 
 impl GameWorld {
     pub fn from_bricks(bricks: Vec<Brick>, launch_x: f64, ball_count: usize) -> Self {
+        Self::from_bricks_and_orbs(bricks, Vec::new(), launch_x, ball_count)
+    }
+
+    pub fn from_bricks_and_orbs(
+        bricks: Vec<Brick>,
+        orbs: Vec<BonusOrb>,
+        launch_x: f64,
+        ball_count: usize,
+    ) -> Self {
         let initial_total_hp: u64 = bricks.iter().map(|b| b.hp as u64).sum();
         Self {
             bricks,
+            orbs,
             balls: Vec::with_capacity(ball_count),
             launch_x: launch_x.clamp(48.0, ARENA_W - 48.0),
             next_launch_x: None,
             ball_count,
+            bonus_balls_collected: 0,
             balls_to_spawn: 0,
             spawn_angle_deg: 60.0,
             spawn_timer: 0.0,
             fire_interval: Self::fire_interval_for(ball_count),
             shot_elapsed: 0.0,
             total_hits: 0,
+            score: 0,
             shot_hits: 0,
             shot_bricks_destroyed: 0,
             ceiling_entries: 0,
@@ -367,6 +392,21 @@ impl GameWorld {
                 continue;
             }
 
+            // Collect green `+1` extra-ball pickup orbs on contact (non-blocking pass-through!).
+            for orb in &mut self.orbs {
+                if orb.collected {
+                    continue;
+                }
+                let d_sq = (ball.x - orb.x).powi(2) + (ball.y - orb.y).powi(2);
+                if d_sq <= (BALL_RADIUS + 18.0).powi(2) {
+                    orb.collected = true;
+                    self.bonus_balls_collected += 1;
+                    if record_events {
+                        events.push(SimEvent::OrbCollected { x: orb.x, y: orb.y });
+                    }
+                }
+            }
+
             // Brick collision resolution via shared deterministic helper (bit-exact with preview ray!).
             if let Some((idx, cx, cy)) = resolve_ball_brick_bounce(ball, &self.bricks) {
                 let brick = &mut self.bricks[idx];
@@ -375,6 +415,7 @@ impl GameWorld {
                 brick.hp = brick.hp.saturating_sub(1);
                 brick.hit_flash = 1.0;
                 self.total_hits += 1;
+                self.score += 10;
                 self.shot_hits += 1;
                 let in_ceiling = ball.entered_ceiling || ball.y < TOP_POCKET_H + CELL_H;
                 if in_ceiling {
@@ -383,6 +424,7 @@ impl GameWorld {
                 let destroyed = brick.hp == 0;
                 if destroyed {
                     self.shot_bricks_destroyed += 1;
+                    self.score += 50;
                 }
                 if record_events {
                     events.push(SimEvent::BrickHit {
@@ -415,6 +457,10 @@ impl GameWorld {
             if let Some(nx) = self.next_launch_x {
                 self.launch_x = nx;
             }
+            if self.bonus_balls_collected > 0 {
+                self.ball_count += self.bonus_balls_collected;
+                self.bonus_balls_collected = 0;
+            }
             self.balls.clear();
         }
     }
@@ -438,7 +484,6 @@ impl GameWorld {
             .filter(|b| b.is_alive() && b.row + 1 >= max_row)
             .map(|b| b.hp as u64)
             .sum();
-        let keystone_before = sim.bricks.iter().any(|b| b.is_keystone && b.is_alive());
 
         sim.start_shot(angle_deg);
         let mut dummy = Vec::new();
@@ -458,7 +503,6 @@ impl GameWorld {
             .filter(|b| b.is_alive() && b.row + 1 >= max_row)
             .map(|b| b.hp as u64)
             .sum();
-        let keystone_after = sim.bricks.iter().any(|b| b.is_keystone && b.is_alive());
         let ceiling_entries = sim.ceiling_entries;
 
         VolleyStats {
@@ -468,7 +512,6 @@ impl GameWorld {
             ceiling_entries,
             ceiling_hits: sim.ceiling_hits,
             lowest_row_damage: low_hp_before.saturating_sub(low_hp_after),
-            keystone_destroyed: keystone_before && !keystone_after,
             cleared_all: rem_alive == 0,
             duration_sec: sim.shot_elapsed,
         }
@@ -640,7 +683,15 @@ impl LevelFactory {
             add(col, 5, hp);
         }
 
-        GameWorld::from_bricks(bricks, 250.0, 300)
+        // Authentic `+1` extra-ball pickup orbs tucked inside open cells!
+        let orb_pos = |col: usize, row: usize| BonusOrb {
+            x: (col as f64 + 0.5) * CELL_W,
+            y: TOP_POCKET_H + (row as f64 + 0.5) * CELL_H,
+            collected: false,
+        };
+        let orbs = vec![orb_pos(3, 2), orb_pos(4, 2), orb_pos(8, 3), orb_pos(0, 5)];
+
+        GameWorld::from_bricks_and_orbs(bricks, orbs, 250.0, 300)
     }
 
     /// Procedural fortress for endless play and AI benchmarks.

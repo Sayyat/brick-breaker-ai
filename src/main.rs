@@ -9,7 +9,7 @@ use ai::{ShotGoal, find_best_angle, trace_preview_ray};
 use export::{ExportPreset, export_short};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 use physics::{ARENA_H, ARENA_W, FLOOR_Y, LevelFactory, SimEvent};
-use render::{EffectsState, HudOverlay, LaserOverlay, Theme, brick_color, render_frame};
+use render::{AimGuide, EffectsState, GameHud, Theme, brick_color, render_frame};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use text::TextRenderer;
@@ -24,14 +24,14 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--render-short") {
-        let mut preset = ExportPreset::Vault;
+        let mut preset = ExportPreset::Razor;
         let mut theme = Theme::ObsidianNeon;
         let mut out = PathBuf::from("brick_breaker_short.mp4");
         for arg in &args {
             if let Some(v) = arg.strip_prefix("--preset=") {
                 preset = match v {
-                    "razor" => ExportPreset::Razor,
-                    _ => ExportPreset::Vault,
+                    "vault" => ExportPreset::Vault,
+                    _ => ExportPreset::Razor,
                 };
             } else if let Some(v) = arg.strip_prefix("--theme=") {
                 theme = match v {
@@ -50,53 +50,13 @@ fn main() {
 }
 
 fn run_benchmark() {
-    println!("=== Brick Breaker 0.01° Physics AI Benchmark ===");
+    println!("=== Brick Breaker Physics AI Benchmark ===");
     let t0 = Instant::now();
 
-    // 1. Showcase Neon Vault 2-shot test
-    let mut vault = LevelFactory::neon_vault();
-    let s1 = find_best_angle(&vault, ShotGoal::CarveAndSurvive);
-    println!(
-        "[Neon Vault Shot 1] balls={} angle={:.2}° tested={} dmg={} destroyed={} keystone={} rem={} dur={:.2}s (naive avg={:.0})",
-        vault.ball_count,
-        s1.best_angle_deg,
-        s1.angles_tested,
-        s1.best_stats.total_damage,
-        s1.best_stats.bricks_destroyed,
-        s1.best_stats.keystone_destroyed,
-        s1.best_stats.remaining_bricks,
-        s1.best_stats.duration_sec,
-        s1.naive_avg_damage
-    );
-    vault.start_shot(s1.best_angle_deg);
-    let mut evs = Vec::new();
-    for _ in 0..(21 * 60) {
-        vault.step_frame(false, &mut evs);
-        if !vault.shot_active {
-            break;
-        }
-    }
-    vault.ball_count = 220;
-    let s2 = find_best_angle(&vault, ShotGoal::MaxClear);
-    println!(
-        "[Neon Vault Shot 2] balls={} angle={:.2}° tested={} dmg={} destroyed={} ceiling={} rem={} cleared={} dur={:.2}s (naive avg={:.0})",
-        vault.ball_count,
-        s2.best_angle_deg,
-        s2.angles_tested,
-        s2.best_stats.total_damage,
-        s2.best_stats.bricks_destroyed,
-        s2.best_stats.ceiling_entries,
-        s2.best_stats.remaining_bricks,
-        s2.best_stats.cleared_all,
-        s2.best_stats.duration_sec,
-        s2.naive_avg_damage
-    );
-
-    // 2. Showcase Razor Chimney 1-shot test
     let razor = LevelFactory::razor_chimney();
     let sr = find_best_angle(&razor, ShotGoal::MaxClear);
     println!(
-        "[Razor Chimney 1-Shot] balls={} angle={:.2}° tested={} dmg={} destroyed={} ceiling={} rem={} cleared={} dur={:.2}s (naive avg={:.0})",
+        "[Stage 47 — Razor Chimney] balls={} angle={:.2}° tested={} dmg={} destroyed={} ceiling={} rem={} cleared={} dur={:.2}s (naive avg={:.0})",
         razor.ball_count,
         sr.best_angle_deg,
         sr.angles_tested,
@@ -109,7 +69,6 @@ fn run_benchmark() {
         sr.naive_avg_damage
     );
 
-    // 3. 12 Procedural fortress benchmarks
     let mut ai_sum = 0u64;
     let mut naive_sum = 0.0_f64;
     let mut ceiling_traps = 0usize;
@@ -123,7 +82,7 @@ fn run_benchmark() {
         }
     }
     println!(
-        "[12 Procedural Fortresses] AI avg dmg={:.0} vs Naive avg={:.0} ({:.2}x stronger!), ceiling traps={}/12, elapsed={:.2}s",
+        "[12 Procedural Stages] AI avg dmg={:.0} vs Naive avg={:.0} ({:.2}x stronger!), ceiling traps={}/12, elapsed={:.2}s",
         ai_sum as f64 / 12.0,
         naive_sum / 12.0,
         ai_sum as f64 / naive_sum.max(1.0),
@@ -133,11 +92,11 @@ fn run_benchmark() {
 }
 
 fn run_interactive() {
-    const WIN_W: usize = 700;
+    const WIN_W: usize = 680;
     const WIN_H: usize = 940;
 
     let mut window = Window::new(
-        "Brick Breaker 0.01° AI — [Space] AI/Manual | [N] Next Level | [T] Theme | [R] Restart",
+        "Brick Breaker — [Space] Auto/Manual | [N] Next Stage | [T] Theme | [R] Restart",
         WIN_W,
         WIN_H,
         WindowOptions::default(),
@@ -149,8 +108,9 @@ fn run_interactive() {
     let mut pixmap = Pixmap::new(WIN_W as u32, WIN_H as u32).unwrap();
     let mut fb = vec![0u32; WIN_W * WIN_H];
 
-    let mut stage = 1u32;
+    let mut stage = 47u32;
     let mut seed = 42u64;
+    let mut best_score = 32_400u64;
     let mut world = LevelFactory::razor_chimney();
     let mut fx = EffectsState::new(seed);
     let mut theme = Theme::ObsidianNeon;
@@ -173,6 +133,7 @@ fn run_interactive() {
             };
         }
         if window.is_key_pressed(Key::R, KeyRepeat::No) {
+            stage = 47;
             world = LevelFactory::razor_chimney();
             fx.clear();
             locked_angle = None;
@@ -181,7 +142,7 @@ fn run_interactive() {
         if window.is_key_pressed(Key::N, KeyRepeat::No) {
             stage += 1;
             seed = seed.wrapping_add(17);
-            world = LevelFactory::procedural(seed, stage);
+            world = LevelFactory::procedural(seed, stage % 10 + 1);
             fx.clear();
             locked_angle = None;
             ai_cooldown = 0.5;
@@ -190,11 +151,12 @@ fn run_interactive() {
         let mut manual_angle = 60.0_f64;
         if !world.shot_active {
             if world.victory {
+                best_score = best_score.max(world.score);
                 ai_cooldown -= 1.0 / 60.0;
                 if ai_cooldown <= 0.0 {
                     stage += 1;
                     seed = seed.wrapping_add(13);
-                    world = LevelFactory::procedural(seed, stage);
+                    world = LevelFactory::procedural(seed, stage % 10 + 1);
                     fx.clear();
                     locked_angle = None;
                     ai_cooldown = 0.6;
@@ -212,10 +174,10 @@ fn run_interactive() {
                     }
                 }
             } else if let Some((mx, my)) = window.get_mouse_pos(MouseMode::Clamp) {
-                let s = ((WIN_W as f32 - 56.0) / ARENA_W as f32)
-                    .min((WIN_H as f32 - 135.0) / ARENA_H as f32);
+                let s = ((WIN_W as f32 - 44.0) / ARENA_W as f32)
+                    .min((WIN_H as f32 - 128.0) / ARENA_H as f32);
                 let ox = (WIN_W as f32 - ARENA_W as f32 * s) * 0.5;
-                let oy = (WIN_H as f32 - ARENA_H as f32 * s) * 0.5 + 34.0;
+                let oy = (WIN_H as f32 - ARENA_H as f32 * s) * 0.5 + 38.0;
                 let lx = ox + world.launch_x as f32 * s;
                 let ly = oy + FLOOR_Y as f32 * s;
                 let dx = (mx - lx) as f64;
@@ -229,85 +191,66 @@ fn run_interactive() {
             events.clear();
             world.step_frame(true, &mut events);
             for ev in &events {
-                if let SimEvent::BrickHit {
-                    x,
-                    y,
-                    remaining_hp,
-                    destroyed,
-                    ..
-                } = *ev
-                {
-                    let col = brick_color(remaining_hp.max(1), false, theme);
-                    if destroyed {
-                        if let Some(b) = world.bricks.iter().find(|b| {
-                            b.hp == 0
-                                && (b.center().0 - x).abs() < 60.0
-                                && (b.center().1 - y).abs() < 60.0
-                        }) {
-                            fx.spawn_brick_shatter(b, col);
+                match *ev {
+                    SimEvent::OrbCollected { x, y } => fx.spawn_orb_pickup(x, y),
+                    SimEvent::BrickHit {
+                        x,
+                        y,
+                        remaining_hp,
+                        destroyed,
+                        ..
+                    } => {
+                        let col = brick_color(remaining_hp.max(1), false, theme);
+                        if destroyed {
+                            if let Some(b) = world.bricks.iter().find(|b| {
+                                b.hp == 0
+                                    && (b.center().0 - x).abs() < 60.0
+                                    && (b.center().1 - y).abs() < 60.0
+                            }) {
+                                fx.spawn_brick_shatter(b, col);
+                            }
+                        } else {
+                            fx.spawn_hit_sparks(x, y, col, 2);
                         }
-                    } else {
-                        fx.spawn_hit_sparks(x, y, col, 2);
                     }
-                } else if matches!(ev, SimEvent::AllCleared) {
-                    fx.spawn_victory_confetti();
-                    ai_cooldown = 1.8;
+                    SimEvent::AllCleared => {
+                        fx.spawn_victory_confetti();
+                        ai_cooldown = 1.9;
+                    }
+                    _ => {}
                 }
             }
         }
         fx.update(1.0 / 60.0);
 
         let ray_pts;
-        let laser = if !world.shot_active && !world.victory {
+        let aim = if !world.shot_active && !world.victory {
             let ang = if ai_mode {
                 locked_angle.unwrap_or(60.0)
             } else {
                 manual_angle
             };
-            ray_pts = trace_preview_ray(&world.bricks, world.launch_x, ang, 4, 2800.0);
-            Some(LaserOverlay {
+            ray_pts = trace_preview_ray(&world.bricks, world.launch_x, ang, 3, 2100.0);
+            Some(AimGuide {
                 ray_points: &ray_pts,
-                locked: ai_mode,
                 pulse: t,
             })
         } else {
             None
         };
 
-        let title = if ai_mode {
-            format!("0.01° PHYSICS AI  •  STAGE {stage}")
-        } else {
-            format!("MANUAL AIM ({manual_angle:.1}°)  •  STAGE {stage}")
-        };
-        let sub = format!(
-            "Balls: {}  |  Bricks: {}  |  Hits: {}  |  [Space] AI  [N] Next  [T] Theme",
-            world.ball_count,
-            world.remaining_bricks(),
-            world.total_hits
-        );
-        let hud = HudOverlay {
-            title: &title,
-            subtitle: &sub,
-            badge_text: None,
-            badge_color: (45, 224, 255),
-            footer_left: "",
-            footer_right: "",
-            banner: if world.victory {
-                Some(("100% CLEAR!", "Loading next fortress...", (46, 232, 155)))
-            } else {
-                None
-            },
+        let hud = GameHud {
+            stage,
+            best_score,
             time_sec: t,
+            show_clear_modal: world.victory,
+            footer_hint: Some(if ai_mode {
+                "[Space] Switch to Mouse Aim   |   [N] Next Stage   |   [T] Theme   |   [R] Reset"
+            } else {
+                "Click to Shoot   |   [Space] Auto-Play   |   [N] Next Stage   |   [T] Theme"
+            }),
         };
-        render_frame(
-            &mut pixmap,
-            &world,
-            &fx,
-            &text,
-            theme,
-            laser.as_ref(),
-            Some(&hud),
-        );
+        render_frame(&mut pixmap, &world, &fx, &text, theme, aim.as_ref(), &hud);
 
         let data = pixmap.data();
         for (i, px) in fb.iter_mut().enumerate() {

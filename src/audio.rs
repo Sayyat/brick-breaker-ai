@@ -39,12 +39,12 @@ const VICTORY_CHORD_HZ: [f32; 7] = [
 
 #[derive(Clone, Debug)]
 pub enum AudioEvent {
-    /// Soft wooden clockwork tick during AI angle sweep.
-    ScanTick { time_sec: f64, pitch_norm: f32 },
-    /// Plush two-note felt-marimba lock-on chime (`LOCKED: XX.XX°`).
-    LockOn { time_sec: f64 },
+    /// Subtle soft release tap when launching the volley.
+    ReleaseTap { time_sec: f64, pan: f32 },
     /// Subtle warm wooden finger-tap when balls launch.
     LaunchPop { time_sec: f64, pan: f32 },
+    /// Warm gentle chime when picking up a `+1` green ball orb.
+    OrbPickup { time_sec: f64, pan: f32 },
     /// Silky wooden marimba raindrop on brick impact (gently ascends with clear progress).
     BrickPing {
         time_sec: f64,
@@ -59,9 +59,7 @@ pub enum AudioEvent {
         pan: f32,
         progress: f32,
     },
-    /// Soft low airy breath transition.
-    Whoosh { time_sec: f64 },
-    /// Warm felt-piano / harp Major-9th arpeggio on 100% Perfect Clear!
+    /// Warm felt-piano / harp Major-9th arpeggio on Stage Clear!
     VictoryArpeggio { time_sec: f64 },
 }
 
@@ -78,26 +76,21 @@ pub fn render_asmr_wav(events: &[AudioEvent], duration_sec: f64, out_path: &Path
 
     for ev in events {
         match *ev {
-            AudioEvent::ScanTick {
-                time_sec,
-                pitch_norm,
-            } => {
+            AudioEvent::ReleaseTap { time_sec, pan } => {
                 let start = (time_sec * SAMPLE_RATE as f64) as usize;
-                let freq = 340.0 + pitch_norm.clamp(0.0, 1.0) * 260.0;
-                synth_soft_wood_tick(&mut left, &mut right, start, freq, 0.14);
+                synth_felt_marimba(&mut left, &mut right, start, 392.00, pan * 0.4, 0.24, 0.12);
             }
-            AudioEvent::LockOn { time_sec } => {
+            AudioEvent::OrbPickup { time_sec, pan } => {
                 let start = (time_sec * SAMPLE_RATE as f64) as usize;
-                // Warm felt C5 → G5 confirmation bloom
-                synth_felt_marimba(&mut left, &mut right, start, 523.25, -0.15, 0.34, 0.22);
+                synth_felt_marimba(&mut left, &mut right, start, 523.25, pan * 0.6, 0.28, 0.16);
                 synth_felt_marimba(
                     &mut left,
                     &mut right,
-                    start + (0.090 * SAMPLE_RATE as f64) as usize,
-                    783.99,
-                    0.15,
-                    0.38,
-                    0.32,
+                    start + (0.055 * SAMPLE_RATE as f64) as usize,
+                    659.25,
+                    pan * 0.6,
+                    0.26,
+                    0.20,
                 );
             }
             AudioEvent::LaunchPop { time_sec, pan } => {
@@ -151,10 +144,6 @@ pub fn render_asmr_wav(events: &[AudioEvent], duration_sec: f64, out_path: &Path
                     (2 + (progress.clamp(0.0, 1.0) * 6.0) as usize).min(WARM_MARIMBA_HZ.len() - 1);
                 let freq = WARM_MARIMBA_HZ[idx];
                 synth_soft_bubble_pop(&mut left, &mut right, start, freq, pan * 0.75, 0.29);
-            }
-            AudioEvent::Whoosh { time_sec } => {
-                let start = (time_sec * SAMPLE_RATE as f64) as usize;
-                synth_soft_breath(&mut left, &mut right, start, 0.14);
             }
             AudioEvent::VictoryArpeggio { time_sec } => {
                 let base = (time_sec * SAMPLE_RATE as f64) as usize;
@@ -309,41 +298,6 @@ fn synth_soft_wood_tap(left: &mut [f32], right: &mut [f32], start: usize, pan: f
         let sample = atk * (TAU * 210.0 * t).sin() * (-t / 0.014).exp() * gain;
         left[i] += sample * gl;
         right[i] += sample * gr;
-    }
-}
-
-fn synth_soft_wood_tick(left: &mut [f32], right: &mut [f32], start: usize, freq: f32, gain: f32) {
-    let len = (0.045 * SAMPLE_RATE as f32) as usize;
-    let end = (start + len).min(left.len());
-    if start >= end {
-        return;
-    }
-    let sr = SAMPLE_RATE as f32;
-    for i in start..end {
-        let t = (i - start) as f32 / sr;
-        let atk = (t / 0.003).min(1.0);
-        let sample = atk * (TAU * freq * t).sin() * (-t / 0.014).exp() * gain;
-        left[i] += sample * 0.72;
-        right[i] += sample * 0.72;
-    }
-}
-
-fn synth_soft_breath(left: &mut [f32], right: &mut [f32], start: usize, gain: f32) {
-    let len = (0.24 * SAMPLE_RATE as f32) as usize;
-    let end = (start + len).min(left.len());
-    if start >= end {
-        return;
-    }
-    let sr = SAMPLE_RATE as f32;
-    let mut phase = 0.0_f32;
-    for i in start..end {
-        let t = (i - start) as f32 / sr;
-        let env = (t / 0.07).min(1.0) * (-(t - 0.07).max(0.0) / 0.07).exp();
-        let f = 140.0 + 180.0 * (t / 0.24);
-        phase += TAU * f / sr;
-        let s = phase.sin() * env * gain;
-        left[i] += s * 0.70;
-        right[i] += s * 0.70;
     }
 }
 

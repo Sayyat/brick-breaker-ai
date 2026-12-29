@@ -14,8 +14,6 @@ pub struct AiSearchResult {
     pub best_angle_deg: f64,
     pub best_stats: VolleyStats,
     pub angles_tested: usize,
-    /// Representative angles swept during search, used to animate the real scan laser!
-    pub scan_samples_deg: Vec<f64>,
     pub naive_avg_damage: f64,
 }
 
@@ -23,31 +21,17 @@ pub struct AiSearchResult {
 pub enum ShotGoal {
     /// Prioritize maximum total damage + clearing entire board + ceiling trap.
     MaxClear,
-    /// Prioritize breaking the keystone lock & danger row while maximizing damage.
-    CarveAndSurvive,
 }
 
-fn score_volley(stats: &VolleyStats, goal: ShotGoal) -> f64 {
+fn score_volley(stats: &VolleyStats, _goal: ShotGoal) -> f64 {
     let mut score = stats.total_damage as f64 * 1.0
         + stats.bricks_destroyed as f64 * 65.0
         + stats.ceiling_hits as f64 * 4.5
-        + stats.ceiling_entries as f64 * 18.0;
+        + stats.ceiling_entries as f64 * 18.0
+        + stats.lowest_row_damage as f64 * 0.6;
 
     if stats.cleared_all {
-        // Huge reward for 100% board wipe, preferring faster & punchier wipes.
         score += 500_000.0 + (22.0 - stats.duration_sec).max(0.0) * 1_500.0;
-    }
-
-    match goal {
-        ShotGoal::MaxClear => {
-            score += stats.lowest_row_damage as f64 * 0.6;
-        }
-        ShotGoal::CarveAndSurvive => {
-            if stats.keystone_destroyed {
-                score += 60_000.0;
-            }
-            score += stats.lowest_row_damage as f64 * 2.8;
-        }
     }
 
     score
@@ -135,20 +119,6 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
         }
     }
 
-    // Build dramatic visual scan trajectory: broad sweep → top candidate narrows → lock on best!
-    let mut scan_samples_deg = Vec::with_capacity(32);
-    for a in [
-        22.0, 38.5, 56.0, 74.5, 95.0, 118.0, 142.0, 128.0, 102.0, 82.0,
-    ] {
-        scan_samples_deg.push(a);
-    }
-    for &p in peaks.iter().rev().take(4) {
-        scan_samples_deg.push(p);
-    }
-    for offset in [-4.5, 2.8, -1.6, 0.75, -0.32, 0.14, -0.05, 0.0] {
-        scan_samples_deg.push((best_angle + offset).clamp(10.0, 170.0));
-    }
-
     let scale_factor = world.ball_count as f64 / proxy_stage1 as f64;
     let naive_avg_damage = if damage_cnt > 0 {
         (damage_sum / damage_cnt as f64) * scale_factor
@@ -160,7 +130,6 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
         best_angle_deg: (best_angle * 100.0).round() * 0.01,
         best_stats,
         angles_tested,
-        scan_samples_deg,
         naive_avg_damage,
     }
 }
