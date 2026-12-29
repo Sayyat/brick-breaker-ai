@@ -553,51 +553,27 @@ pub fn render_frame(
         }
     }
 
-    // 10. Brief native `ALL CLEAR!  ×4 BALLS` floating toast in the open lower-center area!
+    // 10. Ultra-minimal floating golden `×4` pop on All Clear (no heavy box or technical text!).
     if world.all_clear_toast > 0.05 {
-        let fade = (world.all_clear_toast / 0.45).min(1.0);
-        let tw = 380.0 * scale;
-        let th = 104.0 * scale;
-        let tx = ox + (bw - tw) * 0.5;
-        let ty = oy + bh * 0.62;
-        fill_rounded_rect(
+        let frac = (world.all_clear_toast / 1.15).clamp(0.0, 1.0);
+        let rise = (1.0 - frac) * 34.0 * scale;
+        let pop_y = oy + bh * 0.64 - rise;
+        fill_circle(
             pixmap,
-            tx,
-            ty,
-            tw,
-            th,
-            24.0 * scale,
-            (16, 22, 36),
-            (fade * 228.0) as u8,
-        );
-        stroke_rounded_rect(
-            pixmap,
-            tx,
-            ty,
-            tw,
-            th,
-            24.0 * scale,
+            ox + bw * 0.5,
+            pop_y - 20.0 * scale,
+            56.0 * scale,
             (255, 206, 68),
-            (fade * 240.0) as u8,
-            3.0 * scale,
+            (frac * 44.0) as u8,
         );
         text.draw_centered(
             pixmap,
             ox + bw * 0.5,
-            ty + 48.0 * scale,
-            36.0 * scale,
-            "ALL CLEAR!",
+            pop_y,
+            78.0 * scale,
+            "×4",
             (255, 218, 86),
-            None,
-        );
-        text.draw_centered(
-            pixmap,
-            ox + bw * 0.5,
-            ty + 84.0 * scale,
-            26.0 * scale,
-            "NEXT SHOT ×4 BALLS",
-            (108, 242, 178),
-            None,
+            Some((14, 18, 30, 3.5 * scale)),
         );
     }
 
@@ -693,97 +669,102 @@ fn draw_game_header(
     let best = hud.best_score.max(world.score);
 
     if is_portrait {
-        // Subtle pause icon button on top-left
+        // Pure minimalist top bar: `||` button left | big score center | crown + best right (zero words!)
         let btn_x = ox + 36.0;
-        let btn_y = 128.0;
-        fill_circle(pixmap, btn_x, btn_y, 30.0, (28, 36, 54), 255);
+        let btn_y = 132.0;
+        fill_circle(pixmap, btn_x, btn_y, 28.0, (26, 34, 50), 255);
         fill_rounded_rect(
             pixmap,
-            btn_x - 10.0,
-            btn_y - 12.0,
-            7.0,
-            24.0,
+            btn_x - 9.0,
+            btn_y - 11.0,
+            6.5,
+            22.0,
             3.0,
-            (175, 192, 220),
+            (162, 180, 210),
             255,
         );
         fill_rounded_rect(
             pixmap,
-            btn_x + 3.0,
-            btn_y - 12.0,
-            7.0,
-            24.0,
+            btn_x + 2.5,
+            btn_y - 11.0,
+            6.5,
+            22.0,
             3.0,
-            (175, 192, 220),
+            (162, 180, 210),
             255,
         );
 
-        // SCORE (left)
         text.draw_centered(
             pixmap,
-            ox + 190.0,
-            108.0,
-            24.0,
-            "SCORE",
-            (128, 146, 178),
-            None,
-        );
-        text.draw_centered(
-            pixmap,
-            ox + 190.0,
+            pw * 0.5,
             152.0,
-            40.0,
+            58.0,
             &format_num(world.score),
             (248, 252, 255),
             None,
         );
 
-        // TURN (center — genuine live endless round counter!)
-        text.draw_centered(pixmap, pw * 0.5, 108.0, 24.0, "TURN", (128, 146, 178), None);
+        let best_str = format_num(best);
+        let best_w = text.measure_width(&best_str, 32.0);
+        let right_x = ox + bw - 14.0;
+        text.draw_left(
+            pixmap,
+            right_x - best_w,
+            144.0,
+            32.0,
+            &best_str,
+            (242, 200, 92),
+            0.92,
+        );
+        draw_crown_icon(pixmap, right_x - best_w - 26.0, 134.0, 13.5, (242, 200, 92));
+    } else {
         text.draw_centered(
             pixmap,
             pw * 0.5,
-            152.0,
-            46.0,
-            &world.turn.to_string(),
-            (255, 255, 255),
+            42.0,
+            32.0,
+            &format_num(world.score),
+            (248, 252, 255),
             None,
         );
-
-        // BEST (right)
-        text.draw_centered(
-            pixmap,
-            ox + bw - 126.0,
-            108.0,
-            24.0,
-            "BEST",
-            (128, 146, 178),
-            None,
-        );
-        text.draw_centered(
-            pixmap,
-            ox + bw - 126.0,
-            152.0,
-            40.0,
-            &format_num(best),
-            (255, 208, 86),
-            None,
-        );
-    } else {
-        let tn = format!("TURN {}", world.turn);
-        text.draw_centered(pixmap, pw * 0.5, 40.0, 28.0, &tn, (255, 255, 255), None);
-        let sc = format!("SCORE  {}", format_num(world.score));
-        text.draw_left(pixmap, ox + 4.0, 40.0, 22.0, &sc, (195, 210, 235), 1.0);
-        let bs = format!("BEST  {}", format_num(best));
-        let bw_txt = text.measure_width(&bs, 22.0);
+        let best_str = format_num(best);
+        let best_w = text.measure_width(&best_str, 22.0);
+        let right_x = ox + bw - 4.0;
         text.draw_left(
             pixmap,
-            ox + bw - bw_txt - 4.0,
+            right_x - best_w,
             40.0,
             22.0,
-            &bs,
-            (255, 208, 86),
-            1.0,
+            &best_str,
+            (242, 200, 92),
+            0.92,
+        );
+        draw_crown_icon(pixmap, right_x - best_w - 18.0, 33.0, 9.5, (242, 200, 92));
+    }
+}
+
+fn draw_crown_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: (u8, u8, u8)) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - r, cy + r * 0.65);
+    pb.line_to(cx - r * 1.05, cy - r * 0.45);
+    pb.line_to(cx - r * 0.42, cy + r * 0.05);
+    pb.line_to(cx, cy - r * 0.72);
+    pb.line_to(cx + r * 0.42, cy + r * 0.05);
+    pb.line_to(cx + r * 1.05, cy - r * 0.45);
+    pb.line_to(cx + r, cy + r * 0.65);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color_rgba8(color.0, color.1, color.2, 240);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
         );
     }
 }

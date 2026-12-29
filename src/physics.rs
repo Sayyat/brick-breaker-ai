@@ -344,30 +344,59 @@ impl GameWorld {
         }
     }
 
+    /// Computes how many rows (`1..=4`) drop at the end of a turn:
+    /// - **All Clear (0 bricks left):** drops **`4` rows** and grants **`×4` balls** for the next shot.
+    /// - **Normal turn:** drops **`1`, `2`, or `3` rows** based on open space at the top of the board,
+    ///   capped safely so low bricks aren't unfairly teleported across the danger line from multiple rows up.
+    pub fn compute_drop_rows(&self) -> (usize, bool) {
+        let mut min_row = usize::MAX;
+        let mut max_row = 0usize;
+        let mut any = false;
+        for b in &self.bricks {
+            if b.is_alive() {
+                any = true;
+                min_row = min_row.min(b.row);
+                max_row = max_row.max(b.row);
+            }
+        }
+        if !any {
+            return (4, true);
+        }
+        let desired = if min_row >= 3 {
+            3
+        } else if min_row == 2 {
+            2
+        } else {
+            1
+        };
+        let safe_max = (DANGER_ROW - 1).saturating_sub(max_row).max(1);
+        (desired.min(safe_max), false)
+    }
+
     /// Advances the turn after all balls have returned:
-    /// - Normal turn: drops existing bricks by `1` row and spawns `1` new row at the top (`×1`).
+    /// - Normal turn: drops `1..=3` rows smoothly based on cleared top space (`×1` balls).
     /// - **All Clear:** drops **`4` fresh rows** from the top AND activates **`×4` balls** for the next shot!
     pub fn advance_turn(&mut self) {
         self.bricks.retain(|b| b.is_alive());
         self.orbs.retain(|o| !o.collected);
 
-        let all_clear = self.bricks.is_empty();
+        let (drop_rows, all_clear) = self.compute_drop_rows();
         self.turn += 1;
 
         if all_clear {
             self.shot_multiplier = 4;
-            self.all_clear_toast = 1.85;
+            self.all_clear_toast = 1.15;
             self.spawn_rows_from_top(4, true);
         } else {
             self.shot_multiplier = 1;
             for b in &mut self.bricks {
-                b.shift_down(1);
+                b.shift_down(drop_rows);
             }
             for o in &mut self.orbs {
-                o.shift_down(1);
+                o.shift_down(drop_rows);
             }
             self.orbs.retain(|o| o.row < DANGER_ROW);
-            self.spawn_rows_from_top(1, false);
+            self.spawn_rows_from_top(drop_rows, false);
         }
 
         self.drop_anim = 0.0;
