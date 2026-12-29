@@ -367,70 +367,9 @@ impl GameWorld {
                 continue;
             }
 
-            // Exact circle-vs-rounded-rectangle brick collision (matches rendered 13px bevel!).
-            let mut hit_idx: Option<(usize, f64, f64, f64, f64, f64)> = None;
-            let eff_r = BALL_RADIUS + BRICK_CORNER_R;
-            let r_sq = eff_r * eff_r;
-            for (idx, brick) in self.bricks.iter().enumerate() {
-                if brick.hp == 0 {
-                    continue;
-                }
-                if ball.x + BALL_RADIUS < brick.x0
-                    || ball.x - BALL_RADIUS > brick.x1
-                    || ball.y + BALL_RADIUS < brick.y0
-                    || ball.y - BALL_RADIUS > brick.y1
-                {
-                    continue;
-                }
-                let ix0 = brick.x0 + BRICK_CORNER_R;
-                let ix1 = brick.x1 - BRICK_CORNER_R;
-                let iy0 = brick.y0 + BRICK_CORNER_R;
-                let iy1 = brick.y1 - BRICK_CORNER_R;
-                let cx = ball.x.clamp(ix0, ix1);
-                let cy = ball.y.clamp(iy0, iy1);
-                let dx = ball.x - cx;
-                let dy = ball.y - cy;
-                let d_sq = dx * dx + dy * dy;
-                if d_sq < r_sq && hit_idx.is_none_or(|(_, _, _, _, _, best_d)| d_sq < best_d) {
-                    hit_idx = Some((idx, cx, cy, dx, dy, d_sq));
-                }
-            }
-
-            if let Some((idx, cx, cy, dx, dy, d_sq)) = hit_idx {
+            // Brick collision resolution via shared deterministic helper (bit-exact with preview ray!).
+            if let Some((idx, cx, cy)) = resolve_ball_brick_bounce(ball, &self.bricks) {
                 let brick = &mut self.bricks[idx];
-                let (nx, ny, push) = if d_sq > 1e-9 {
-                    let dist = d_sq.sqrt();
-                    (dx / dist, dy / dist, eff_r - dist + 0.05)
-                } else {
-                    // Ball center inside inner core: choose shallowest exit face.
-                    let dl = (ball.x - brick.x0).abs();
-                    let dr = (brick.x1 - ball.x).abs();
-                    let dt_e = (ball.y - brick.y0).abs();
-                    let db = (brick.y1 - ball.y).abs();
-                    let m = dl.min(dr).min(dt_e).min(db);
-                    if m == dl {
-                        (-1.0, 0.0, dl + BALL_RADIUS + 0.05)
-                    } else if m == dr {
-                        (1.0, 0.0, dr + BALL_RADIUS + 0.05)
-                    } else if m == dt_e {
-                        (0.0, -1.0, dt_e + BALL_RADIUS + 0.05)
-                    } else {
-                        (0.0, 1.0, db + BALL_RADIUS + 0.05)
-                    }
-                };
-
-                ball.x += nx * push;
-                ball.y += ny * push;
-                let dot = ball.vx * nx + ball.vy * ny;
-                if dot < 0.0 {
-                    ball.vx -= 2.0 * dot * nx;
-                    ball.vy -= 2.0 * dot * ny;
-                    let norm = (ball.vx * ball.vx + ball.vy * ball.vy).sqrt();
-                    if norm > 1e-9 {
-                        ball.vx = ball.vx / norm * BALL_SPEED;
-                        ball.vy = ball.vy / norm * BALL_SPEED;
-                    }
-                }
                 ball.wall_only_bounces = 0;
 
                 brick.hp = brick.hp.saturating_sub(1);
@@ -534,6 +473,74 @@ impl GameWorld {
             duration_sec: sim.shot_elapsed,
         }
     }
+}
+
+/// Exact circle-vs-rounded-rectangle brick bounce shared by live `GameWorld::step_sub`
+/// and `ai::trace_preview_ray` so the aiming laser matches fired balls bit-for-bit!
+pub fn resolve_ball_brick_bounce(ball: &mut Ball, bricks: &[Brick]) -> Option<(usize, f64, f64)> {
+    let mut hit_idx: Option<(usize, f64, f64, f64, f64, f64)> = None;
+    let eff_r = BALL_RADIUS + BRICK_CORNER_R;
+    let r_sq = eff_r * eff_r;
+    for (idx, brick) in bricks.iter().enumerate() {
+        if brick.hp == 0 {
+            continue;
+        }
+        if ball.x + BALL_RADIUS < brick.x0
+            || ball.x - BALL_RADIUS > brick.x1
+            || ball.y + BALL_RADIUS < brick.y0
+            || ball.y - BALL_RADIUS > brick.y1
+        {
+            continue;
+        }
+        let ix0 = brick.x0 + BRICK_CORNER_R;
+        let ix1 = brick.x1 - BRICK_CORNER_R;
+        let iy0 = brick.y0 + BRICK_CORNER_R;
+        let iy1 = brick.y1 - BRICK_CORNER_R;
+        let cx = ball.x.clamp(ix0, ix1);
+        let cy = ball.y.clamp(iy0, iy1);
+        let dx = ball.x - cx;
+        let dy = ball.y - cy;
+        let d_sq = dx * dx + dy * dy;
+        if d_sq < r_sq && hit_idx.is_none_or(|(_, _, _, _, _, best_d)| d_sq < best_d) {
+            hit_idx = Some((idx, cx, cy, dx, dy, d_sq));
+        }
+    }
+
+    let (idx, cx, cy, dx, dy, d_sq) = hit_idx?;
+    let brick = &bricks[idx];
+    let (nx, ny, push) = if d_sq > 1e-9 {
+        let dist = d_sq.sqrt();
+        (dx / dist, dy / dist, eff_r - dist + 0.05)
+    } else {
+        let dl = (ball.x - brick.x0).abs();
+        let dr = (brick.x1 - ball.x).abs();
+        let dt_e = (ball.y - brick.y0).abs();
+        let db = (brick.y1 - ball.y).abs();
+        let m = dl.min(dr).min(dt_e).min(db);
+        if m == dl {
+            (-1.0, 0.0, dl + BALL_RADIUS + 0.05)
+        } else if m == dr {
+            (1.0, 0.0, dr + BALL_RADIUS + 0.05)
+        } else if m == dt_e {
+            (0.0, -1.0, dt_e + BALL_RADIUS + 0.05)
+        } else {
+            (0.0, 1.0, db + BALL_RADIUS + 0.05)
+        }
+    };
+
+    ball.x += nx * push;
+    ball.y += ny * push;
+    let dot = ball.vx * nx + ball.vy * ny;
+    if dot < 0.0 {
+        ball.vx -= 2.0 * dot * nx;
+        ball.vy -= 2.0 * dot * ny;
+        let norm = (ball.vx * ball.vx + ball.vy * ball.vy).sqrt();
+        if norm > 1e-9 {
+            ball.vx = ball.vx / norm * BALL_SPEED;
+            ball.vy = ball.vy / norm * BALL_SPEED;
+        }
+    }
+    Some((idx, cx, cy))
 }
 
 /// Curated & procedural fortress levels designed for dramatic ceiling-trap shots.

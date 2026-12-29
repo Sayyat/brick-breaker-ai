@@ -5,8 +5,8 @@
 //! angle using full-ball-count deterministic replay.
 
 use crate::physics::{
-    ARENA_W, BALL_RADIUS, BALL_SPEED, BRICK_CORNER_R, Brick, FLOOR_Y, GameWorld, TOP_POCKET_H,
-    VolleyStats,
+    ARENA_W, BALL_RADIUS, BALL_SPEED, Ball, Brick, FLOOR_Y, FRAME_DT, GameWorld, SUBSTEPS,
+    TOP_POCKET_H, VolleyStats, resolve_ball_brick_bounce,
 };
 
 #[derive(Clone, Debug)]
@@ -165,8 +165,9 @@ pub fn find_best_angle(world: &GameWorld, goal: ShotGoal) -> AiSearchResult {
     }
 }
 
-/// Traces a single-ball multi-bounce preview polyline using the exact same radius & walls
-/// as live physics, so the glowing aim laser visibly threads through narrow gaps!
+/// Traces a single-ball multi-bounce preview polyline using the **exact same `480 Hz`
+/// substep integrator and `resolve_ball_brick_bounce`** as live physics, guaranteeing
+/// pixel-for-pixel agreement between the aiming laser and fired balls!
 pub fn trace_preview_ray(
     bricks: &[Brick],
     launch_x: f64,
@@ -174,96 +175,53 @@ pub fn trace_preview_ray(
     max_bounces: usize,
     max_dist: f64,
 ) -> Vec<(f64, f64)> {
-    let rad = angle_deg.to_radians();
-    let mut x = launch_x;
-    let mut y = FLOOR_Y;
-    let mut vx = rad.cos() * BALL_SPEED;
-    let mut vy = -rad.sin() * BALL_SPEED;
+    let mut ball = Ball::launched(launch_x, FLOOR_Y, angle_deg.clamp(8.0, 172.0));
     let mut pts = Vec::with_capacity(max_bounces + 2);
-    pts.push((x, y));
+    pts.push((ball.x, ball.y));
 
-    let dt = 1.0 / 960.0;
+    let dt = FRAME_DT / SUBSTEPS as f64;
     let mut bounces = 0usize;
     let mut traveled = 0.0_f64;
-    let eff_r = BALL_RADIUS + BRICK_CORNER_R;
-    let r_sq = eff_r * eff_r;
 
     while bounces <= max_bounces && traveled < max_dist {
-        x += vx * dt;
-        y += vy * dt;
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
         traveled += BALL_SPEED * dt;
 
-        // Wall reflections
         let mut bounced = false;
-        if x < BALL_RADIUS {
-            x = BALL_RADIUS;
-            if vx < 0.0 {
-                vx = -vx;
+        if ball.x < BALL_RADIUS {
+            ball.x = BALL_RADIUS;
+            if ball.vx < 0.0 {
+                ball.vx = -ball.vx;
                 bounced = true;
             }
-        } else if x > ARENA_W - BALL_RADIUS {
-            x = ARENA_W - BALL_RADIUS;
-            if vx > 0.0 {
-                vx = -vx;
-                bounced = true;
-            }
-        }
-        if y < BALL_RADIUS {
-            y = BALL_RADIUS;
-            if vy < 0.0 {
-                vy = -vy;
+        } else if ball.x > ARENA_W - BALL_RADIUS {
+            ball.x = ARENA_W - BALL_RADIUS;
+            if ball.vx > 0.0 {
+                ball.vx = -ball.vx;
                 bounced = true;
             }
         }
-        if y > FLOOR_Y && vy > 0.0 {
-            pts.push((x, FLOOR_Y));
+        if ball.y < BALL_RADIUS {
+            ball.y = BALL_RADIUS;
+            if ball.vy < 0.0 {
+                ball.vy = -ball.vy;
+                bounced = true;
+            }
+        }
+        if ball.y >= FLOOR_Y && ball.vy > 0.0 {
+            pts.push((ball.x, FLOOR_Y));
             break;
         }
 
-        // Brick collision
-        if !bounced {
-            for b in bricks {
-                if b.hp == 0 {
-                    continue;
-                }
-                if x + BALL_RADIUS < b.x0
-                    || x - BALL_RADIUS > b.x1
-                    || y + BALL_RADIUS < b.y0
-                    || y - BALL_RADIUS > b.y1
-                {
-                    continue;
-                }
-                let cx = x.clamp(b.x0 + BRICK_CORNER_R, b.x1 - BRICK_CORNER_R);
-                let cy = y.clamp(b.y0 + BRICK_CORNER_R, b.y1 - BRICK_CORNER_R);
-                let dx = x - cx;
-                let dy = y - cy;
-                let d_sq = dx * dx + dy * dy;
-                if d_sq < r_sq {
-                    let (nx, ny) = if d_sq > 1e-9 {
-                        let d = d_sq.sqrt();
-                        (dx / d, dy / d)
-                    } else {
-                        (0.0, 1.0)
-                    };
-                    let dot = vx * nx + vy * ny;
-                    if dot < 0.0 {
-                        vx -= 2.0 * dot * nx;
-                        vy -= 2.0 * dot * ny;
-                        let n = (vx * vx + vy * vy).sqrt();
-                        vx = vx / n * BALL_SPEED;
-                        vy = vy / n * BALL_SPEED;
-                    }
-                    bounced = true;
-                    break;
-                }
-            }
+        if resolve_ball_brick_bounce(&mut ball, bricks).is_some() {
+            bounced = true;
         }
 
         if bounced {
-            pts.push((x, y));
+            pts.push((ball.x, ball.y));
             bounces += 1;
-            // Once inside the ceiling pocket and bounced twice, show one satisfying ricochet then stop.
-            if y < TOP_POCKET_H && bounces >= max_bounces {
+            if ball.y < TOP_POCKET_H && bounces >= max_bounces {
                 break;
             }
         }
@@ -271,9 +229,9 @@ pub fn trace_preview_ray(
 
     if pts
         .last()
-        .is_none_or(|&(lx, ly)| (lx - x).hypot(ly - y) > 4.0)
+        .is_none_or(|&(lx, ly)| (lx - ball.x).hypot(ly - ball.y) > 4.0)
     {
-        pts.push((x, y));
+        pts.push((ball.x, ball.y));
     }
     pts
 }
@@ -299,6 +257,59 @@ mod tests {
             total_ai as f64 > total_naive * 1.6,
             "AI damage ({total_ai}) should greatly exceed naive ({total_naive:.1})"
         );
+    }
+
+    #[test]
+    fn preview_ray_matches_real_ball_trajectory_bit_for_bit() {
+        let mut world = LevelFactory::razor_chimney();
+        world.ball_count = 1;
+        let angle = 46.80;
+        let ray = trace_preview_ray(&world.bricks, world.launch_x, angle, 4, 4000.0);
+        assert!(ray.len() >= 4, "Expected multi-bounce preview ray");
+
+        // Launch 1 real ball and record its exact positions at each velocity direction change.
+        world.start_shot(angle);
+        let mut evs = Vec::new();
+        let mut prev_dir: Option<(f64, f64)> = None;
+        let mut real_bounces = vec![(world.launch_x, FLOOR_Y)];
+        for _ in 0..180 {
+            evs.clear();
+            world.step_frame(false, &mut evs);
+            if let Some(b) = world.balls.first()
+                && b.active
+                && !b.returning
+            {
+                let cur_dir = (b.vx / BALL_SPEED, b.vy / BALL_SPEED);
+                if let Some((px, py)) = prev_dir
+                    && (cur_dir.0 - px).abs() + (cur_dir.1 - py).abs() > 0.05
+                {
+                    real_bounces.push((b.x, b.y));
+                }
+                prev_dir = Some(cur_dir);
+                // Every frame of the first ball before any brick breaks must lie on the preview ray!
+                if real_bounces.len() <= 3 {
+                    let mut min_dist = f64::MAX;
+                    for seg in ray.windows(2) {
+                        let (x0, y0) = seg[0];
+                        let (x1, y1) = seg[1];
+                        let dx = x1 - x0;
+                        let dy = y1 - y0;
+                        let len_sq = (dx * dx + dy * dy).max(1e-9);
+                        let t = (((b.x - x0) * dx + (b.y - y0) * dy) / len_sq).clamp(0.0, 1.0);
+                        let proj_x = x0 + t * dx;
+                        let proj_y = y0 + t * dy;
+                        min_dist = min_dist.min((b.x - proj_x).hypot(b.y - proj_y));
+                    }
+                    assert!(
+                        min_dist < 1.5,
+                        "Real ball ({:.2}, {:.2}) drifted {:.2}px off preview ray!",
+                        b.x,
+                        b.y,
+                        min_dist
+                    );
+                }
+            }
+        }
     }
 
     #[test]

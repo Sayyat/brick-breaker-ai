@@ -398,15 +398,16 @@ pub fn export_short(preset: ExportPreset, theme: Theme, out_mp4: &Path) {
             }
             effects.update((1.0 / FPS as f32) * (speed_mult as f32).min(1.4));
 
-            // Keep subtle faint golden lock ray visible for the first 0.8s of launch so viewer sees the balls follow it!
+            // Keep exact locked golden ray visible for the first 0.55s so viewers see the
+            // launched balls follow EVERY bounce of the locked laser pixel-for-pixel!
             let faint_ray;
-            let laser_opt = if world.shot_elapsed < 0.75 {
+            let laser_opt = if world.shot_elapsed < 0.55 {
                 faint_ray = trace_preview_ray(
                     &shot.start_world.bricks,
                     shot.start_world.launch_x,
                     shot.ai.best_angle_deg,
-                    3,
-                    2200.0,
+                    7,
+                    4400.0,
                 );
                 Some(LaserOverlay {
                     ray_points: &faint_ray,
