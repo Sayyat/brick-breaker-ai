@@ -243,7 +243,7 @@ fn run_interactive() {
             stage,
             best_score,
             time_sec: t,
-            show_clear_modal: world.victory,
+            show_clear_modal: world.victory && !world.shot_active,
             footer_hint: Some(if ai_mode {
                 "[Space] Switch to Mouse Aim   |   [N] Next Stage   |   [T] Theme   |   [R] Reset"
             } else {

@@ -169,6 +169,7 @@ pub struct GameWorld {
     pub ceiling_hits: u32,
     pub initial_total_hp: u64,
     pub shot_active: bool,
+    pub recalling: bool,
     pub victory: bool,
 }
 
@@ -205,6 +206,7 @@ impl GameWorld {
             ceiling_hits: 0,
             initial_total_hp,
             shot_active: false,
+            recalling: false,
             victory: false,
         }
     }
@@ -248,6 +250,7 @@ impl GameWorld {
         self.ceiling_entries = 0;
         self.ceiling_hits = 0;
         self.shot_active = true;
+        self.recalling = false;
     }
 
     /// Advances the simulation by one 60Hz frame (`FRAME_DT`), optionally
@@ -302,10 +305,44 @@ impl GameWorld {
             }
         }
 
-        // Fast-recall guard if a shot runs extraordinarily long.
-        let force_recall = self.shot_elapsed > 19.5;
         let mut any_flying = self.balls_to_spawn > 0;
         let target_x = self.next_launch_x.unwrap_or(self.launch_x);
+
+        // Smooth magnetic return when all bricks are cleared (authentic Ballz zip-back!).
+        if self.recalling {
+            for ball in &mut self.balls {
+                if !ball.active {
+                    continue;
+                }
+                let dx = target_x - ball.x;
+                let dy = FLOOR_Y - ball.y;
+                let dist = dx.hypot(dy);
+                let step = 2_800.0 * dt;
+                if dist <= step {
+                    ball.x = target_x;
+                    ball.y = FLOOR_Y;
+                    ball.active = false;
+                } else {
+                    ball.x += (dx / dist) * step;
+                    ball.y += (dy / dist) * step;
+                    any_flying = true;
+                }
+            }
+            if !any_flying {
+                self.shot_active = false;
+                self.recalling = false;
+                self.launch_x = target_x;
+                if self.bonus_balls_collected > 0 {
+                    self.ball_count += self.bonus_balls_collected;
+                    self.bonus_balls_collected = 0;
+                }
+                self.balls.clear();
+            }
+            return;
+        }
+
+        // Fast-recall guard if a shot runs extraordinarily long.
+        let force_recall = self.shot_elapsed > 19.5;
 
         for ball in &mut self.balls {
             if !ball.active {
@@ -439,15 +476,19 @@ impl GameWorld {
             }
         }
 
-        // Instant dramatic finish when the very last brick shatters!
-        if self.bricks.iter().all(|b| b.hp == 0) {
+        // Trigger victory when the very last brick shatters — in live/visual mode, smoothly
+        // zip all remaining flying balls back down to the floor instead of freezing mid-air!
+        if !self.victory && self.bricks.iter().all(|b| b.hp == 0) {
             self.victory = true;
-            self.shot_active = false;
-            if let Some(nx) = self.next_launch_x {
-                self.launch_x = nx;
-            }
+            self.balls_to_spawn = 0;
             if record_events {
                 events.push(SimEvent::AllCleared);
+                self.recalling = true;
+            } else {
+                self.shot_active = false;
+                if let Some(nx) = self.next_launch_x {
+                    self.launch_x = nx;
+                }
             }
             return;
         }

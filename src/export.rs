@@ -159,15 +159,21 @@ pub fn export_short(preset: ExportPreset, theme: Theme, out_mp4: &Path) {
     world.start_shot(target);
 
     // =========================================================================
-    // 2. FULL UNINTERRUPTED REAL-TIME GAMEPLAY (1.0x smooth 60fps!)
+    // 2. FULL UNINTERRUPTED REAL-TIME GAMEPLAY (including smooth magnetic ball return!)
     // =========================================================================
     let mut evs = Vec::new();
+    let mut victory_triggered = false;
     while world.shot_active {
         let t = frame_idx as f64 / FPS as f64;
         evs.clear();
         world.step_frame(true, &mut evs);
         apply_visual_effects(&evs, &world, &mut effects, theme);
         push_audio_from_sim(&evs, &world, t, &mut audio_events, &mut combo_step);
+        if !victory_triggered && evs.iter().any(|e| matches!(e, SimEvent::AllCleared)) {
+            victory_triggered = true;
+            effects.spawn_victory_confetti();
+            audio_events.push(AudioEvent::VictoryArpeggio { time_sec: t });
+        }
         effects.update(1.0 / FPS as f32);
 
         let hud = GameHud {
@@ -182,14 +188,16 @@ pub fn export_short(preset: ExportPreset, theme: Theme, out_mp4: &Path) {
     }
 
     // =========================================================================
-    // 3. NATIVE 3-STAR `STAGE CLEAR` CELEBRATION (`1.9s`)
+    // 3. NATIVE 3-STAR `STAGE CLEAR` CELEBRATION (clean board, all balls home!)
     // =========================================================================
-    let t_win = frame_idx as f64 / FPS as f64;
-    effects.spawn_victory_confetti();
-    audio_events.push(AudioEvent::VictoryArpeggio { time_sec: t_win });
+    if !victory_triggered {
+        let t_win = frame_idx as f64 / FPS as f64;
+        effects.spawn_victory_confetti();
+        audio_events.push(AudioEvent::VictoryArpeggio { time_sec: t_win });
+    }
 
-    let modal_delay_frames = 14usize; // Brief 0.23s beat after final brick shatters before modal pops
-    let end_frames = (2.0 * FPS as f64) as usize;
+    let modal_delay_frames = 8usize;
+    let end_frames = (1.85 * FPS as f64) as usize;
     for ef in 0..end_frames {
         let t = frame_idx as f64 / FPS as f64;
         effects.update(1.0 / FPS as f32);

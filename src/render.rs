@@ -364,13 +364,30 @@ pub fn render_frame(
         draw_real_aim_dots(pixmap, ox, oy, scale, guide);
     }
 
-    // 7. Launch point & clean `×300` ball counter (authentic mobile game look!).
-    let lx = ox + world.launch_x as f32 * scale;
+    // 7. Launch point & clean `×300` ball counter (shows live arrived count as balls zip back!).
     let ly = floor_py;
-    if !world.victory {
+    let arrived_count = world.balls.iter().filter(|b| !b.active).count();
+    let parked_x = if world.shot_active {
+        if let Some(nx) = world.next_launch_x {
+            ox + nx as f32 * scale
+        } else {
+            ox + world.launch_x as f32 * scale
+        }
+    } else {
+        ox + world.launch_x as f32 * scale
+    };
+
+    let show_floor_orb =
+        !world.shot_active || world.balls_to_spawn > 0 || arrived_count > 0 || world.recalling;
+    if show_floor_orb {
+        let orb_x = if world.balls_to_spawn > 0 && !world.recalling {
+            ox + world.launch_x as f32 * scale
+        } else {
+            parked_x
+        };
         fill_circle(
             pixmap,
-            lx,
+            orb_x,
             ly,
             BALL_RADIUS as f32 * scale,
             (248, 252, 255),
@@ -378,18 +395,22 @@ pub fn render_frame(
         );
     }
 
-    let shown_count = if world.victory {
-        0
-    } else if world.shot_active {
-        world.balls_to_spawn
+    let (counter_x, shown_count) = if world.shot_active && !world.recalling {
+        if world.balls_to_spawn > 0 {
+            (ox + world.launch_x as f32 * scale, world.balls_to_spawn)
+        } else {
+            (parked_x, arrived_count)
+        }
+    } else if world.recalling {
+        (parked_x, arrived_count)
     } else {
-        world.ball_count
+        (parked_x, world.ball_count)
     };
     if shown_count > 0 {
         let label = format!("×{shown_count}");
         text.draw_centered(
             pixmap,
-            lx,
+            counter_x,
             ly + 42.0 * scale,
             27.0 * scale,
             &label,
@@ -397,11 +418,11 @@ pub fn render_frame(
             None,
         );
     }
-    if world.bonus_balls_collected > 0 && !world.victory {
+    if world.bonus_balls_collected > 0 {
         let plus = format!("+{}", world.bonus_balls_collected);
         text.draw_centered(
             pixmap,
-            lx + 58.0 * scale,
+            counter_x + 58.0 * scale,
             ly + 42.0 * scale,
             24.0 * scale,
             &plus,
